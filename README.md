@@ -1,0 +1,61 @@
+# PenaRingan
+
+Aplikasi Android untuk menulis dengan Redmi Smart Pen. Versi **1.1.0** menambahkan mode layar penuh dan hapus halaman. Pena mendukung enam warna, tiga ukuran, dan tekanan opsional. Jari tidak menghasilkan tinta.
+
+## Instal dan uji pada Redmi Pad 2
+
+1. Salin `dist/PenaRingan-1.1.0.apk` ke Redmi Pad 2. Buka dari aplikasi File dan pasang langsung di atas versi lama agar data tersimpan. Buku lama **Catatan** dan dokumen impor muncul di **Perpustakaan**.
+2. Gunakan **+ Folder**, **+ Buku**, atau **Impor**. Menu **⋮** pada baris buku atau dokumen berisi tindakan ganti judul, pindah folder, dan hapus. Ketuk **Semua** untuk menampilkan seluruh koleksi. Dalam buku, **+ Halaman** menambah halaman di akhir.
+3. Ketuk nama alat tulis dan pilih **Lasso Pindah**. Lingkari coretan dengan pena, lalu seret kotaknya. Pilih **Lasso Hapus** untuk menghapus dengan cara melingkari. **Urungkan** membatalkan perpindahan atau penghapusan terakhir di halaman aktif.
+4. Cubit dengan dua jari atau gunakan **−** dan **+** untuk mengatur zoom antara 100% dan 400%. Saat halaman lebih besar dari layar, seret dengan satu jari ke atas, bawah, atau samping untuk melihat bagian yang terpotong. Sentuhan jari tidak menggeser halaman selama pena menulis. Gunakan panah untuk pindah halaman, atau **Pas Halaman** untuk kembali ke tampilan penuh.
+5. Ketuk **Layar penuh** untuk menyembunyikan bilah Android dan memakai toolbar ringkas. Ketuk **Keluar** atau tombol Kembali untuk menampilkan editor biasa.
+6. Ketuk **Ekspor**. PDF mencakup semua halaman dalam satu file. PNG mencakup halaman aktif. Keduanya menyertakan tulisan tangan dan menggunakan halaman penuh. PDF ekspor berbasis gambar. Ketuk status **Batal** untuk membatalkan ekspor yang sedang berlangsung.
+7. Dari menu halaman **⋮**, pilih **Hapus halaman ini** untuk menghapus halaman dan coretannya. Buku atau dokumen harus tetap memiliki minimal satu halaman. Dokumen impor menyimpan perubahan pada salinan PenaRingan.
+8. Pasang juga `dist/Konverter-PenaRingan-1.0.0-uji-arm64.apk` untuk memakai **Impor → PowerPoint (layout slide)**. Konverter mengubah PPT/PPTX menjadi PDF di perangkat. APK ARM64 ini sudah lolos build, lint, pemeriksaan izin, dan tanda tangan. Pengujian langsung pada Redmi Pad 2 masih diperlukan. Impor **Word (teks)** tetap menata ulang isi DOCX. [Panduan build konverter](tools/slide-engine/README.md)
+
+PDF impor dibatasi 64 MB, Office 16 MB, dan tiap dokumen maksimal 300 halaman. Dokumen terkunci perlu dibuka dan disimpan tanpa kata sandi oleh pemiliknya sebelum diimpor.
+
+Catatan dan salinan impor disimpan di penyimpanan privat aplikasi. Tidak ada akun, langganan, atau izin internet. Android membuka pemilih file dengan opsi penyimpanan lokal untuk impor dan ekspor. Menghapus aplikasi atau datanya menghapus catatan lokal. [PRD dan cakupan MVP](PRD.md)
+
+## Build lokal
+
+Butuh JDK 17 atau lebih baru, Android SDK Platform 36, dan Build Tools 36.1.0. Set `JAVA_HOME` dan `ANDROID_HOME` bila belum diatur. Build awal mengunduh dependensi publik. Aplikasi terpasang berjalan offline.
+
+```powershell
+.\gradlew.bat :app:testDebugUnitTest :app:assembleRelease :app:lintDebug
+.\scripts\sign-apk.ps1
+```
+
+Skrip menyimpan kunci rilis dan berkas sandi di `%LOCALAPPDATA%\PenaRingan\signing`. Simpan kedua berkas tersebut secara privat agar pembaruan bisa dipasang di atas versi lama. APK debug memakai identitas terpisah `app.penaringan.debug`.
+
+```powershell
+.\gradlew.bat :app:connectedDebugAndroidTest
+```
+
+Tes instrumentasi memakai sentuhan sintetis pada APK debug dan mengosongkan halaman uji debug. Tes tersebut memeriksa alur input dan penyimpanan. Rasa menulis dan perilaku Redmi Smart Pen perlu diuji secara langsung.
+
+## Validasi 0.2.0
+
+- Empat tes JVM dan tiga tes emulator Android lulus. Pengujian mencakup migrasi data 0.1.0, pemilihan dan penghapusan lasso, pemulihan Undo, impor PDF/DOCX/PPTX, dan ekspor PDF/PNG dengan coretan.
+- APK rilis berhasil dipasang di atas 0.1.0. Sampel PowerPoint 97–2003 dari [Apache POI](https://github.com/apache/poi/blob/trunk/test-data/slideshow/basic_test_ppt_file.ppt) berhasil dibuka dari pemilih file menjadi dua halaman.
+- Verifikasi APK, checksum, dan lint lulus. APK menggunakan sertifikat penandatanganan lama dan tidak meminta izin internet.
+
+## Validasi 1.0.0
+
+- Lima tes JVM dan empat tes emulator Android lulus, termasuk migrasi 0.1.0 dan 0.2.0, folder dan halaman terakhir, pinch zoom, perpindahan coretan, pembatalan, serta buka ulang dan ekspor dengan posisi baru.
+- Build release, lint, dan penandatanganan lulus. APK rilis berhasil dipasang di atas 0.2.0 di emulator, dan coretan yang dibuat di versi lama terlihat kembali di buku **Catatan**. Sertifikat sama dengan 0.2.0 dan paket tidak meminta izin internet. Berkas `.sha256` tersedia di samping APK.
+- Pengukuran kelancaran dan memori di Redmi Pad 2 fisik masih perlu dilakukan di tablet.
+
+## Validasi 1.0.1
+
+- Enam tes JVM lulus, termasuk gulir vertikal dua arah dan batas tepi halaman. APK rilis lolos lint, verifikasi tanda tangan, dan pemeriksaan checksum. Sertifikatnya sama dengan 1.0.0.
+- Tes gestur Android berhasil dikompilasi. Emulator tidak menyelesaikan startup dalam batas waktu pengujian, sehingga tes gestur belum berjalan.
+
+## Validasi 1.1.0
+
+- Enam tes JVM dan tujuh tes emulator Android lulus. Pengujian mencakup zoom dan gulir, mode layar penuh, penghapusan halaman buku dan PDF, serta ekspor sesudah penghapusan.
+- APK rilis lolos lint dan verifikasi tanda tangan, berhasil dipasang di atas 1.0.1 di emulator, dan tidak meminta izin internet.
+- Dua sampel sintetis PPT dan PPTX berhasil dikonversi dalam mode pesawat dengan mesin diagnostik x86_64. Tes memeriksa bentuk, gambar, dan urutan slide pada hasil impor. Konverter rilis memakai mesin ARM64 terpisah dan perlu diuji di Redmi Pad 2.
+- Konverter ARM64 sudah dibangun dari sumber LibreOffice 26.8.3.1 dengan makro dan pembaruan tautan dokumen dinonaktifkan. APK pendamping sekitar 86 MB, ditandatangani dengan sertifikat aplikasi utama, dan tidak meminta izin internet. Berkas checksum tersedia di samping APK.
+- Ketujuh tes instrumentasi juga lulus dengan APK konverter ARM64 tersebut di emulator Android 16 melalui translasi ARM64, dalam mode pesawat dan Wi-Fi mati. Tes PPT/PPTX memeriksa gambar tertanam, bentuk, urutan dua slide, dan ukuran halaman. Pengukuran kelancaran serta memori pada Redmi Pad 2 fisik masih perlu dilakukan.
+
