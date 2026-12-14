@@ -14,40 +14,86 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class DocumentLogicTest {
-    @Test
-    fun zoomedPageCanPanVerticallyInBothDirectionsWithoutExposingEmptySpace() {
-        val view = PageViewport()
-        view.layout(600, 900, PageSize(), 8f)
-        assertFalse(view.panBy(0f, -100f))
-        view.change(2f, view.centerX, view.centerY)
-        val center = view.top
-        assertTrue(view.panBy(0f, -100f))
-        assertEquals(center - 100f, view.top, 0.001f)
-        assertTrue(view.panBy(0f, 100f))
-        assertEquals(center, view.top, 0.001f)
-        assertTrue(view.panBy(0f, 10000f))
-        assertEquals(0f, view.top, 0f)
-        assertFalse(view.panBy(0f, 100f))
-        assertTrue(view.panBy(0f, -10000f))
-        assertEquals(900f - 842f * view.scale, view.top, 0.001f)
+    private fun viewport(vararg sizes: PageSize, width: Int = 600, height: Int = 900) = PageViewport().apply {
+        layout(width, height, 10f)
+        setPages(sizes.toList(), 0)
     }
 
     @Test
-    fun viewportKeepsThePinchAnchorAndStopsAtPageEdges() {
-        val view = PageViewport()
-        view.layout(600, 900, PageSize(), 8f)
-        val x = (300f - view.left) / view.scale
-        val y = (450f - view.top) / view.scale
-        view.change(2f, 300f, 450f, 310f, 390f)
-        assertEquals(x, (310f - view.left) / view.scale, 0.001f)
-        assertEquals(y, (390f - view.top) / view.scale, 0.001f)
-        view.change(20f, 310f, 390f, 1e5f, -1e5f)
-        assertEquals(4f, view.zoom, 0f)
-        assertEquals(0f, view.left, 0f)
-        assertEquals(900f - 842f * view.scale, view.top, 0.001f)
-        view.change(0.01f, 310f, 390f)
+    fun pagesStackDownwardsAtTheSameWidthAndScrollBothWays() {
+        // 580 pixels wide: the first page is 1160 tall, the second 290, the third 1160.
+        val view = viewport(PageSize(500, 1000), PageSize(1000, 500), PageSize(500, 1000))
         assertEquals(1f, view.zoom, 0f)
-        assertEquals((600f - 595f * view.scale) / 2, view.left, 0.001f)
+        assertEquals(10f, view.top(0), 0.01f)
+        assertEquals(1170f, view.bottom(0), 0.01f)
+        assertEquals(1190f, view.top(1), 0.01f)
+        assertEquals(1480f, view.bottom(1), 0.01f)
+        assertEquals(0..0, view.visiblePages())
+        assertFalse(view.panBy(0f, 50f))
+        assertTrue(view.panBy(0f, -800f))
+        assertEquals(0..2, view.visiblePages())
+        assertEquals(1, view.current)
+        assertEquals(1, view.hitPage(300f, 500f))
+        assertNull(view.hitPage(300f, 380f))
+        assertNull(view.hitPage(5f, 500f))
+        assertTrue(view.panBy(0f, 800f))
+        assertEquals(10f, view.top(0), 0.01f)
+        assertTrue(view.panBy(0f, -1e6f))
+        assertEquals(890f, view.bottom(2), 0.01f)
+        assertEquals(2, view.current)
+        assertFalse(view.panBy(0f, -1f))
+    }
+
+    @Test
+    fun everyPageCanBeReachedEvenWhenSeveralFitOnScreen() {
+        val view = viewport(*Array(5) { PageSize(1600, 900) })
+        for (page in 0..4) {
+            view.goTo(page)
+            assertEquals(page, view.current)
+            assertTrue(page in view.visiblePages())
+        }
+        for (page in 4 downTo 0) {
+            view.goTo(page)
+            assertEquals(page, view.current)
+            assertTrue(page in view.visiblePages())
+        }
+    }
+
+    @Test
+    fun zoomKeepsThePinchAnchorAndStopsAtPageEdges() {
+        val view = viewport(PageSize(), PageSize())
+        view.panBy(0f, -300f)
+        val x = (300f - view.left) / view.scale(0)
+        val y = (450f - view.top(0)) / view.scale(0)
+        view.change(2f, 300f, 450f, 310f, 390f)
+        assertEquals(x, (310f - view.left) / view.scale(0), 0.001f)
+        assertEquals(y, (390f - view.top(0)) / view.scale(0), 0.001f)
+        view.change(20f, 310f, 390f, 1e5f, 1e6f)
+        assertEquals(4f, view.zoom, 0f)
+        assertFalse(view.canZoomIn)
+        assertEquals(10f, view.left, 0.001f)
+        assertEquals(10f, view.top(0), 0.001f)
+        view.change(0.001f, 310f, 390f)
+        assertFalse(view.canZoomOut)
+        assertTrue(view.bottom(0) - view.top(0) <= 880.01f)
+        repeat(20) { if (view.zoom < 1f) view.step(1.25f) }
+        assertEquals(1f, view.zoom, 0.0001f)
+    }
+
+    @Test
+    fun fitPageShowsTheWholeCurrentPageAndRotationKeepsThePlace() {
+        val view = viewport(*Array(300) { PageSize() }, width = 2000, height = 1000)
+        view.goTo(299)
+        view.goTo(150)
+        view.fitPage()
+        assertEquals(150, view.current)
+        assertTrue(view.top(150) >= 9.9f && view.bottom(150) <= 990.1f)
+        view.change(1f / view.zoom, view.centerX, view.centerY)
+        view.goTo(150)
+        val before = -view.top(150) / view.scale(150)
+        view.layout(1000, 2000, 10f)
+        assertEquals(before, -view.top(150) / view.scale(150), 30f)
+        assertTrue(150 in view.visiblePages())
     }
 
     @get:Rule

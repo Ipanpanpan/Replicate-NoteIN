@@ -21,7 +21,7 @@ python tools/slide-engine/stage-engine.py --apk "$stage/arm64/libreoffice-runtim
 .\scripts\sign-apk.ps1 -Unsigned converter/build/outputs/apk/release/converter-release-unsigned.apk -Output dist/Konverter-PenaRingan-1.0.0.apk
 ```
 
-Hasilkan `PenaRingan-1.1.0.apk` dengan tugas `:app:assembleRelease` dan skrip yang sama. Simpan APK bersama checksum, catatan lisensi yang dibundel, sumber LibreOffice tersemat pada tag di atas, dan skrip build ini. Perubahan sumber LibreOffice ada di `harden-engine.py` dan adaptor JNI yang dihasilkan `stage-engine.py`.
+Hasilkan `PenaRingan-1.2.0.apk` dengan tugas `:app:assembleRelease` dan skrip yang sama. Simpan APK bersama checksum, catatan lisensi yang dibundel, sumber LibreOffice tersemat pada tag di atas, dan skrip build ini. Perubahan sumber LibreOffice ada di `harden-engine.py` dan adaptor JNI yang dihasilkan `stage-engine.py`.
 
 ## Jalankan tes konversi
 

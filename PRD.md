@@ -33,6 +33,13 @@ Di luar cakupan ada stabilo, kanvas tanpa batas, migrasi Notein, gambar dan stik
 - Lasso Pindah memilih coretan lalu memindahkan semuanya dengan pena. Satu perpindahan adalah satu tindakan Undo. Data posisi tersimpan dalam koordinat halaman yang juga dipakai untuk lasso dan ekspor.
 - Cubit dan geser dengan dua jari, atau gunakan tombol zoom dan Pas Halaman. Zoom 100–400% hanya memengaruhi tampilan editor. Buku lama dan dokumen impor tetap tersimpan saat memasang pembaruan.
 
+## Rilis 1.2.0
+
+- Halaman tersusun menerus ke bawah dengan lebar yang sama. Satu jari menggulir, dan zoom 100% berarti selebar layar. Hanya halaman di sekitar layar yang dimuat. Ini menggantikan aturan sebelumnya bahwa satu jari tidak beraksi. Undo berlaku untuk seluruh dokumen sampai dokumen ditutup atau ada halaman yang dihapus.
+- Alat **Garis** menyimpan garis lurus sebagai coretan biasa, sehingga lasso, Undo, dan ekspor berlaku sama.
+- Tebal pena selalu tetap. Coretan lama yang memakai tekanan tetap tampil seperti semula.
+- Dokumen di dalam folder tidak lagi tampil di halaman utama perpustakaan.
+
 ## Teknis dan kelulusan
 
 - Kotlin native dengan minimum Android 10. Jetpack Ink 1.0.0 pada permukaan tulis berbasis View. Gunakan Compose untuk perpustakaan dan kontrol MVP, Room untuk buku dan halaman, coroutines untuk kerja asinkron, serta Storage Access Framework untuk file.

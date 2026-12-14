@@ -180,6 +180,15 @@ class DocumentsTest {
                 val document = store.deletePage(original, 1)
                 assertEquals(2, document.pageCount)
                 assertEquals(listOf(0, 2), store.visibleSourcePages(document))
+                val sizes = listOf(PageSize(400, 300), PageSize(300, 500))
+                assertEquals(sizes, documents.pageSizes(document))
+                // Documents imported by older versions have no stored sizes, and a damaged file must not matter.
+                val sizesFile = context.filesDir.resolve("documents/${document.fileName}.sizes")
+                assertTrue(sizesFile.delete())
+                assertEquals(sizes, documents.pageSizes(document))
+                assertTrue(sizesFile.exists())
+                sizesFile.writeText("400x3")
+                assertEquals(sizes, documents.pageSizes(document))
                 val preview = documents.preview(document, 1)
                 assertEquals(PageSize(300, 500), preview.size)
                 preview.background?.recycle()
@@ -236,7 +245,10 @@ class DocumentsTest {
         } finally {
             context.deleteDatabase(name)
             copies.forEach { document ->
-                document.fileName?.let { context.filesDir.resolve("documents").resolve(it).delete() }
+                document.fileName?.let {
+                    context.filesDir.resolve("documents").resolve(it).delete()
+                    context.filesDir.resolve("documents").resolve("$it.sizes").delete()
+                }
             }
             folder.listFiles()?.forEach { it.delete() }
             folder.delete()

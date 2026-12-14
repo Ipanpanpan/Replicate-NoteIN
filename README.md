@@ -1,13 +1,13 @@
 # PenaRingan
 
-Aplikasi Android untuk menulis dengan Redmi Smart Pen. Versi **1.1.0** menambahkan mode layar penuh dan hapus halaman. Pena mendukung enam warna, tiga ukuran, dan tekanan opsional. Jari tidak menghasilkan tinta.
+Aplikasi Android untuk menulis dengan Redmi Smart Pen. Versi **1.2.0** menampilkan semua halaman dalam satu gulungan ke bawah dan menambahkan alat garis lurus. Pena mendukung enam warna dan tiga ukuran dengan tebal tetap. Jari tidak menghasilkan tinta.
 
 ## Instal dan uji pada Redmi Pad 2
 
-1. Salin `dist/PenaRingan-1.1.0.apk` ke Redmi Pad 2. Buka dari aplikasi File dan pasang langsung di atas versi lama agar data tersimpan. Buku lama **Catatan** dan dokumen impor muncul di **Perpustakaan**.
-2. Gunakan **+ Folder**, **+ Buku**, atau **Impor**. Menu **⋮** pada baris buku atau dokumen berisi tindakan ganti judul, pindah folder, dan hapus. Ketuk **Semua** untuk menampilkan seluruh koleksi. Dalam buku, **+ Halaman** menambah halaman di akhir.
-3. Ketuk nama alat tulis dan pilih **Lasso Pindah**. Lingkari coretan dengan pena, lalu seret kotaknya. Pilih **Lasso Hapus** untuk menghapus dengan cara melingkari. **Urungkan** membatalkan perpindahan atau penghapusan terakhir di halaman aktif.
-4. Cubit dengan dua jari atau gunakan **−** dan **+** untuk mengatur zoom antara 100% dan 400%. Saat halaman lebih besar dari layar, seret dengan satu jari ke atas, bawah, atau samping untuk melihat bagian yang terpotong. Sentuhan jari tidak menggeser halaman selama pena menulis. Gunakan panah untuk pindah halaman, atau **Pas Halaman** untuk kembali ke tampilan penuh.
+1. Salin `dist/PenaRingan-1.2.0.apk` ke Redmi Pad 2. Buka dari aplikasi File dan pasang langsung di atas versi lama agar data tersimpan. Buku lama **Catatan** dan dokumen impor muncul di **Perpustakaan**.
+2. Gunakan **+ Folder**, **+ Buku**, atau **Impor**. Menu **⋮** pada baris buku atau dokumen berisi tindakan ganti judul, pindah folder, dan hapus. Dokumen yang dipindah ke folder hanya muncul di dalam folder itu. Ketuk **‹ Perpustakaan** untuk keluar dari folder. Pencarian dari halaman utama juga mencari di dalam folder. Dalam buku, **+ Halaman** menambah halaman di akhir.
+3. Ketuk nama alat tulis dan pilih **Garis** untuk membuat garis lurus dari titik pena menyentuh sampai titik pena diangkat. Pilih **Lasso Pindah** untuk memindahkan coretan. Lingkari coretan dengan pena, lalu seret kotaknya. Pilih **Lasso Hapus** untuk menghapus dengan cara melingkari. **Urungkan** membatalkan tindakan terakhir dan menggulir ke halamannya.
+4. Geser dengan satu jari ke atas atau bawah untuk menggulir semua halaman. Cubit dengan dua jari atau gunakan **−** dan **+** untuk mengatur zoom hingga 400%. Zoom 100% berarti selebar layar. Sentuhan jari tidak menggeser halaman selama pena menulis dan sesaat sesudahnya. Gunakan panah untuk melompat satu halaman, atau **Pas Halaman** untuk melihat satu halaman utuh.
 5. Ketuk **Layar penuh** untuk menyembunyikan bilah Android dan memakai toolbar ringkas. Ketuk **Keluar** atau tombol Kembali untuk menampilkan editor biasa.
 6. Ketuk **Ekspor**. PDF mencakup semua halaman dalam satu file. PNG mencakup halaman aktif. Keduanya menyertakan tulisan tangan dan menggunakan halaman penuh. PDF ekspor berbasis gambar. Ketuk status **Batal** untuk membatalkan ekspor yang sedang berlangsung.
 7. Dari menu halaman **⋮**, pilih **Hapus halaman ini** untuk menghapus halaman dan coretannya. Buku atau dokumen harus tetap memiliki minimal satu halaman. Dokumen impor menyimpan perubahan pada salinan PenaRingan.
@@ -59,3 +59,8 @@ Tes instrumentasi memakai sentuhan sintetis pada APK debug dan mengosongkan hala
 - Konverter ARM64 sudah dibangun dari sumber LibreOffice 26.8.3.1 dengan makro dan pembaruan tautan dokumen dinonaktifkan. APK pendamping sekitar 86 MB, ditandatangani dengan sertifikat aplikasi utama, dan tidak meminta izin internet. Berkas checksum tersedia di samping APK.
 - Ketujuh tes instrumentasi juga lulus dengan APK konverter ARM64 tersebut di emulator Android 16 melalui translasi ARM64, dalam mode pesawat dan Wi-Fi mati. Tes PPT/PPTX memeriksa gambar tertanam, bentuk, urutan dua slide, dan ukuran halaman. Pengukuran kelancaran serta memori pada Redmi Pad 2 fisik masih perlu dilakukan.
 
+## Validasi 1.2.0
+
+- Delapan tes JVM dan sembilan tes emulator Android 16 (1600×2560, RAM 4 GB) lulus. Pengujian mencakup gulir menerus, tinta per halaman, Undo lintas halaman, alat garis, isi folder, dan ukuran halaman PDF. Tes konversi slide dilewati karena konverter tidak terpasang di emulator.
+- APK rilis lolos lint dan verifikasi tanda tangan, lalu dipasang di atas 1.1.0 di emulator. Folder, buku, dan coretan bertekanan dari versi lama tetap utuh.
+- PDF 40 halaman campuran potret dan lanskap memakai sekitar 100 MB memori (PSS) setelah digulir sampai akhir. Kelancaran gulir dan penolakan telapak tangan di Redmi Pad 2 fisik masih perlu diuji.

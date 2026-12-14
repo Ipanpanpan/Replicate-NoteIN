@@ -19,6 +19,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CancellationException
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 internal data class PageSize(val width: Int = 595, val height: Int = 842)
 internal data class PagePreview(val size: PageSize, val background: Bitmap?)
@@ -106,28 +107,67 @@ internal class DocumentFiles(private val context: Context, private val store: Sc
                 else -> OfficeImporter.convert(source, format, target)
             }
             checkCancellation()
-            val count = open(target).use { renderer ->
-                if (renderer.pageCount !in 1..MAX_PAGES) throw IOException("Dokumen harus berisi 1–$MAX_PAGES halaman.")
-                for (i in 0 until renderer.pageCount) {
-                    checkCancellation()
-                    renderer.openPage(i).use { it.size() }
-                }
-                renderer.pageCount
-            }
+            val sizes = measure(target, ::checkCancellation)
             checkCancellation()
-            return store.addDocument(title, target.name, count, folderId).also { stored = true }
+            saveSizes(target.name, sizes)
+            return store.addDocument(title, target.name, sizes.size, folderId).also { stored = true }
         } finally {
             source.delete()
-            if (!stored) target.delete()
+            if (!stored) {
+                target.delete()
+                sizesFile(target.name).delete()
+            }
         }
     }
 
-    fun preview(document: DocumentRef, index: Int): PagePreview {
+    /** Sizes of the pages shown in the editor, in order. */
+    fun pageSizes(document: DocumentRef): List<PageSize> {
+        val name = document.fileName ?: return List(document.pageCount) { PageSize() }
+        val visible = store.visibleSourcePages(document)
+        val sizes = savedSizes(name)?.takeIf { visible.last() < it.size }
+            ?: measure(File(library, name)).also { saveSizes(name, it) }
+        return visible.map(sizes::get)
+    }
+
+    private fun measure(file: File, beforePage: () -> Unit = {}): List<PageSize> = open(file).use { renderer ->
+        if (renderer.pageCount !in 1..MAX_PAGES) throw IOException("Dokumen harus berisi 1–$MAX_PAGES halaman.")
+        List(renderer.pageCount) { index ->
+            beforePage()
+            renderer.openPage(index).use { it.size() }
+        }
+    }
+
+    // Measuring opens every page, which is slow for long files. Keep the result next to the PDF.
+    private fun sizesFile(name: String) = File(library, "$name.sizes")
+
+    private fun savedSizes(name: String): List<PageSize>? = runCatching {
+        sizesFile(name).readLines().map { line ->
+            val (width, height) = line.split('x').map(String::toInt)
+            PageSize(width, height).also { check(width > 0 && height > 0) }
+        }
+    }.getOrNull()
+
+    /** Losing this file only costs time, so a failure here never blocks opening a document. */
+    private fun saveSizes(name: String, sizes: List<PageSize>) {
+        runCatching {
+            val partial = File(library, "$name.sizes.tmp")
+            partial.writeText(sizes.joinToString("\n") { "${it.width}x${it.height}" })
+            if (!partial.renameTo(sizesFile(name))) partial.delete()
+        }
+    }
+
+    /** Renders a page for a view of the given pixel width, within a fixed memory budget per page. */
+    fun preview(document: DocumentRef, index: Int, viewWidth: Int = 1600): PagePreview {
         val name = document.fileName ?: return PagePreview(PageSize(), null)
         return open(File(library, name)).use { renderer ->
             renderer.openPage(store.visibleSourcePages(document)[index]).use { page ->
                 val size = page.size()
-                PagePreview(size, makeBitmap(size, 1900) { bitmap ->
+                val scale = minOf(
+                    viewWidth.coerceAtLeast(1).toDouble() / size.width,
+                    sqrt(MAX_PREVIEW_PIXELS / (size.width.toDouble() * size.height)),
+                )
+                val longest = (maxOf(size.width, size.height) * scale).roundToInt().coerceAtLeast(1)
+                PagePreview(size, makeBitmap(size, longest) { bitmap ->
                     page.renderTo(bitmap, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                 })
             }
@@ -136,7 +176,10 @@ internal class DocumentFiles(private val context: Context, private val store: Sc
 
     fun delete(document: DocumentRef) {
         store.deleteDocument(document.id)
-        document.fileName?.let { File(library, it).delete() }
+        document.fileName?.let {
+            File(library, it).delete()
+            sizesFile(it).delete()
+        }
     }
 
     fun export(
@@ -276,5 +319,6 @@ internal class DocumentFiles(private val context: Context, private val store: Sc
 
     companion object {
         const val MAX_PAGES = 300
+        private const val MAX_PREVIEW_PIXELS = 4_000_000.0
     }
 }

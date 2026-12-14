@@ -15,7 +15,7 @@ import android.widget.TextView
 
 internal class LibraryPanel(context: Context) : LinearLayout(context) {
     private sealed interface Row {
-        data class Folder(val item: NoteFolder) : Row
+        data class Folder(val item: NoteFolder, val documentCount: Int) : Row
         data class Document(val item: DocumentRef, val place: String?) : Row
     }
 
@@ -84,10 +84,14 @@ internal class LibraryPanel(context: Context) : LinearLayout(context) {
         val query = search.text.toString().trim()
         val folders = items.folders.associateBy { it.id }
         adapter.items = buildList {
-            if (currentFolder == null && query.isEmpty()) items.folders.forEach { add(Row.Folder(it)) }
+            if (currentFolder == null && query.isEmpty()) {
+                items.folders.forEach { folder -> add(Row.Folder(folder, items.documents.count { it.folderId == folder.id })) }
+            }
+            // A document lives in one place. Only a search from the top level also looks inside folders.
+            val searchEverywhere = currentFolder == null && query.isNotEmpty()
             items.documents.forEach { doc ->
-                if ((currentFolder == null || currentFolder == doc.folderId) && doc.title.contains(query, ignoreCase = true)) {
-                    add(Row.Document(doc, folders[doc.folderId]?.title))
+                if ((searchEverywhere || currentFolder == doc.folderId) && doc.title.contains(query, ignoreCase = true)) {
+                    add(Row.Document(doc, if (searchEverywhere) folders[doc.folderId]?.title else null))
                 }
             }
         }
@@ -112,7 +116,7 @@ internal class LibraryPanel(context: Context) : LinearLayout(context) {
             when (val row = getItem(position)) {
                 is Row.Folder -> {
                     line.title.text = row.item.title
-                    line.detail.setText(R.string.folder_kind)
+                    line.detail.text = context.getString(R.string.folder_detail, row.documentCount)
                     line.menu.contentDescription = "Kelola folder ${row.item.title}"
                     line.menu.setOnClickListener { if (usable) manageFolder(row.item) }
                 }

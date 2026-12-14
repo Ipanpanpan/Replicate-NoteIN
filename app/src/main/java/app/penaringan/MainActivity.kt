@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -53,6 +54,7 @@ class MainActivity : Activity() {
     private lateinit var libraryPane: LinearLayout
     private lateinit var libraryPanel: LibraryPanel
     private lateinit var libraryHeading: TextView
+    private lateinit var closeFolder: TextView
     private lateinit var newBook: TextView
     private lateinit var newFolder: TextView
     private lateinit var addPage: TextView
@@ -61,14 +63,15 @@ class MainActivity : Activity() {
     private lateinit var fit: TextView
     private lateinit var zoomLevel: TextView
     private var pendingSaves = 0
-    private var saveFailed = false
+    private val failedSaves = LinkedHashSet<PageKey>()
+    private val saveFailed get() = failedSaves.isNotEmpty()
     private var loadFailed = false
     private var colorIndex = 0
     private var widthIndex = 1
-    private var pressure = true
     private var document = DocumentRef.scratch
     private var pageIndex = 0
     private var pageLoaded = false
+    private var loadingPage = false
     private var editorVisible = false
     private var fullScreen = false
     private var library = NotebookLibrary(emptyList(), emptyList())
@@ -86,19 +89,19 @@ class MainActivity : Activity() {
         store = ScratchStore(this)
         documents = DocumentFiles(this, store)
         pad = WritingPad(this)
-        pad.onEdit = { edit ->
-            val key = pageKey
-            save { store.apply(key, edit) }
+        pad.onEdit = { page, edit ->
+            val key = PageKey(document.id, page)
+            save(key) { store.apply(key, edit) }
         }
-        pad.onLasso = { selection ->
-            val current = pad.snapshot()
+        pad.onLasso = { page, selection ->
+            val current = pad.snapshot(page)
             work("Memilih coretan…", { selection.hitMarks(current) }) { removed ->
                 if (removed.isEmpty()) message("Tidak ada coretan di dalam lasso.")
-                else if (pad.tool == InkTool.MOVE) pad.select(removed)
-                else pad.delete(removed)
+                else if (pad.tool == InkTool.MOVE) pad.select(page, removed)
+                else pad.delete(page, removed)
             }
         }
-        pad.onViewportChanged = ::updateZoom
+        pad.onViewportChanged = ::viewportChanged
         awaitingPicker = savedInstanceState?.getBoolean("picker") ?: false
         fullScreen = savedInstanceState?.getBoolean("fullScreen") ?: false
         folderId = savedInstanceState?.takeIf { it.containsKey("folder") }?.getLong("folder")
@@ -108,7 +111,6 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("pen", MODE_PRIVATE)
         colorIndex = prefs.getInt("color", 0).coerceIn(COLORS.indices)
         widthIndex = prefs.getInt("width", 1).coerceIn(WIDTHS.indices)
-        pressure = prefs.getBoolean("pressure", true)
         updatePen()
 
         val root = LinearLayout(this).apply {
@@ -149,11 +151,15 @@ class MainActivity : Activity() {
                         cancelTransfer?.set(true)
                         updateStatus()
                     }
+                    loadFailed && editorVisible -> {
+                        loadFailed = false
+                        updateStatus()
+                        loadPages()
+                    }
                     loadFailed -> load()
-                    saveFailed && pendingSaves == 0 -> {
-                        val snapshot = pad.snapshot()
-                        val key = pageKey
-                        save(retry = true) { store.replace(key, snapshot) }
+                    saveFailed && pendingSaves == 0 -> failedSaves.toList().forEach { key ->
+                        val snapshot = pad.snapshot(key.index)
+                        save(key, retry = true) { store.replace(key, snapshot) }
                     }
                 }
             }
@@ -168,7 +174,7 @@ class MainActivity : Activity() {
             openDocument = { document ->
                 if (canNavigate()) {
                     hideKeyboard()
-                    openPage(document, document.lastPage)
+                    showDocument(document, document.lastPage)
                 }
             }
             manageFolder = ::showFolderActions
@@ -184,7 +190,8 @@ class MainActivity : Activity() {
                 addView(libraryHeading, LinearLayout.LayoutParams(0, -2, 1f))
             })
             addView(LinearLayout(this@MainActivity).apply {
-                addView(control("Semua") { if (canNavigate()) setFolder(null) })
+                closeFolder = control("‹ Perpustakaan") { if (canNavigate()) setFolder(null) }
+                addView(closeFolder)
                 newBook = control("+ Buku") { createBook() }
                 newFolder = control("+ Folder") { createFolder() }
                 imports = control("Impor") { showImportChoices() }
@@ -234,14 +241,6 @@ class MainActivity : Activity() {
             }
             addView(size)
             secondaryTools.add(size)
-            val pressureButton = control(pressureLabel()) {}
-            pressureButton.setOnClickListener {
-                pressure = !pressure
-                pressureButton.text = pressureLabel()
-                updatePen()
-            }
-            addView(pressureButton)
-            secondaryTools.add(pressureButton)
             undo = control("Urungkan") { if (idle()) pad.undo() }
             addView(undo)
             clear = control("Kosongkan") { confirmClear() }
@@ -285,11 +284,11 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, 0, 1f))
         editorPane.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER
-            previous = control("‹") { if (canNavigate() && pageIndex > 0) openPage(document, pageIndex - 1) }.apply {
+            previous = control("‹") { if (pad.ready && pageIndex > 0) pad.goTo(pageIndex - 1) }.apply {
                 contentDescription = "Halaman sebelumnya"
             }
             next = control("›") {
-                if (canNavigate() && pageIndex + 1 < document.pageCount) openPage(document, pageIndex + 1)
+                if (pad.ready && pageIndex + 1 < document.pageCount) pad.goTo(pageIndex + 1)
             }.apply {
                 contentDescription = "Halaman berikutnya"
             }
@@ -341,6 +340,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         pad.cancelPen()
+        if (editorVisible && pageLoaded) storeLastPage()
         super.onPause()
     }
 
@@ -407,35 +407,82 @@ class MainActivity : Activity() {
             renderLibrary(items)
             if (restore != null && !awaitingPicker && deferredResult == null) {
                 val doc = items.documents.firstOrNull { it.id == restore.documentId }
-                if (doc != null) openPage(doc, restore.index)
+                if (doc != null) showDocument(doc, restore.index)
             }
         }
     }
 
-    private data class LoadedPage(
-        val document: DocumentRef, val index: Int, val marks: List<InkMark>, val preview: PagePreview,
+    private data class LoadedDocument(
+        val document: DocumentRef, val sizes: List<PageSize>, val index: Int,
+        val marks: List<InkMark>, val background: Bitmap?,
     )
 
-    private fun readPage(doc: DocumentRef, index: Int): LoadedPage {
-        val safeIndex = index.coerceIn(0, doc.pageCount - 1)
+    private val previewWidth get() = if (pad.width > 0) pad.width else resources.displayMetrics.widthPixels
+
+    private fun readDocument(doc: DocumentRef, index: Int, viewWidth: Int): LoadedDocument {
+        val sizes = documents.pageSizes(doc)
+        val safeIndex = index.coerceIn(sizes.indices)
         val marks = store.load(PageKey(doc.id, safeIndex))
-        val preview = documents.preview(doc, safeIndex)
+        val background = documents.preview(doc, safeIndex, viewWidth).background
         store.setLastPage(doc.id, safeIndex)
-        return LoadedPage(doc.copy(lastPage = safeIndex), safeIndex, marks, preview)
+        return LoadedDocument(doc.copy(lastPage = safeIndex), sizes, safeIndex, marks, background)
     }
 
-    private fun installPage(page: LoadedPage) {
-        document = page.document
-        pageIndex = page.index
+    private fun installDocument(loaded: LoadedDocument) {
+        pageLoaded = false
+        document = loaded.document
+        pad.open(loaded.sizes, loaded.index)
+        pad.install(loaded.index, loaded.marks, loaded.background)
+        pageIndex = pad.currentPage
         pageLoaded = true
         loadFailed = false
-        pad.restore(page.marks, page.preview.size, page.preview.background)
-        updatePen(persist = false)
         showEditor(true)
     }
 
-    private fun openPage(doc: DocumentRef, index: Int) {
-        work("Memuat halaman…", { readPage(doc, index) }, done = ::installPage)
+    private fun showDocument(doc: DocumentRef, index: Int) {
+        val viewWidth = previewWidth
+        work("Memuat halaman…", { readDocument(doc, index, viewWidth) }, done = ::installDocument)
+    }
+
+    /** Loads the pages around the viewport one at a time, so a fast swipe never builds up a queue. */
+    private fun loadPages() {
+        if (!editorVisible || !pageLoaded || !idle() || loadingPage || loadFailed) return
+        if (pendingSaves == 0 && !saveFailed) pad.releaseDistantPages()
+        val index = pad.missingPage() ?: return
+        val doc = document
+        val viewWidth = previewWidth
+        loadingPage = true
+        ScratchStore.worker.execute {
+            val result = runCatching {
+                store.load(PageKey(doc.id, index)) to documents.preview(doc, index, viewWidth).background
+            }
+            runOnUiThread {
+                if (!isDestroyed) {
+                    loadingPage = false
+                    if (editorVisible && pageLoaded && document.id == doc.id) {
+                        result.onSuccess { (marks, background) -> pad.install(index, marks, background) }
+                            .onFailure { loadFailed = true }
+                        updateStatus()
+                    }
+                    loadPages()
+                }
+            }
+        }
+    }
+
+    private fun viewportChanged() {
+        if (!editorVisible || !pageLoaded) return
+        if (pageIndex != pad.currentPage) {
+            pageIndex = pad.currentPage
+            updateStatus()
+        } else updateZoom()
+        loadPages()
+    }
+
+    private fun storeLastPage() {
+        val id = document.id
+        val index = pageIndex
+        ScratchStore.worker.execute { runCatching { store.setLastPage(id, index) } }
     }
 
     private fun <T> work(
@@ -462,6 +509,7 @@ class MainActivity : Activity() {
                         deferredResult = null
                         deferred?.invoke()
                     }
+                    loadPages()
                 }
             }
         }
@@ -527,8 +575,10 @@ class MainActivity : Activity() {
 
     private fun leaveEditor() {
         if (!canNavigate()) return
+        storeLastPage()
         pageLoaded = false
-        pad.restore(emptyList())
+        loadFailed = false
+        pad.open(listOf(PageSize()), 0)
         showEditor(false)
         libraryPane.requestFocus()
         reloadLibrary()
@@ -550,6 +600,7 @@ class MainActivity : Activity() {
         val current = value.folders.firstOrNull { it.id == folderId }
         folderId = current?.id
         libraryHeading.text = current?.let { "Folder: ${it.title}" } ?: "Perpustakaan"
+        closeFolder.visibility = if (current == null) View.GONE else View.VISIBLE
         libraryPanel.display(value, folderId)
     }
 
@@ -562,7 +613,7 @@ class MainActivity : Activity() {
         val original = document
         work("Menambah halaman…", { store.appendPage(original) }) { updated ->
             document = updated
-            openPage(updated, updated.pageCount - 1)
+            pad.addPage(PageSize())
         }
     }
 
@@ -599,13 +650,15 @@ class MainActivity : Activity() {
         val current = document
         val index = pageIndex
         confirmDelete("Hapus halaman ${index + 1}?", "Halaman ini dan semua coretannya akan dihapus.") {
+            val viewWidth = previewWidth
             work("Menghapus halaman…", {
                 val neighbor = if (index < current.pageCount - 1) index + 1 else index - 1
                 val marks = store.load(PageKey(current.id, neighbor))
-                val preview = documents.preview(current, neighbor)
+                val background = documents.preview(current, neighbor, viewWidth).background
+                val sizes = documents.pageSizes(current).filterIndexed { page, _ -> page != index }
                 val updated = store.deletePage(current, index)
-                LoadedPage(updated, updated.lastPage, marks, preview)
-            }, done = ::installPage)
+                LoadedDocument(updated, sizes, updated.lastPage, marks, background)
+            }, done = ::installDocument)
         }
     }
 
@@ -613,7 +666,7 @@ class MainActivity : Activity() {
         if (!canNavigate()) return
         askTitle("Buku baru") { title ->
             val folder = folderId
-            work("Membuat buku…", { store.addDocument(title, null, 1, folder) }) { openPage(it, 0) }
+            work("Membuat buku…", { store.addDocument(title, null, 1, folder) }) { showDocument(it, 0) }
         }
     }
 
@@ -735,12 +788,13 @@ class MainActivity : Activity() {
 
     private fun showExportChoices() {
         if (!canNavigate() || !pageLoaded) return
+        val key = pageKey
         AlertDialog.Builder(this).setTitle("Ekspor dengan coretan")
             .setItems(arrayOf("PDF · semua halaman", "PNG · halaman ini")) { _, index ->
                 val format = if (index == 0) ExportFormat.PDF else ExportFormat.PNG
                 val safeTitle = document.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(100)
-                val name = if (format == ExportFormat.PNG) "$safeTitle-${pageIndex + 1}" else safeTitle
-                exportKey = pageKey
+                val name = if (format == ExportFormat.PNG) "$safeTitle-${key.index + 1}" else safeTitle
+                exportKey = key
                 openPicker(
                     Intent(Intent.ACTION_CREATE_DOCUMENT).setType(format.mime)
                         .putExtra(Intent.EXTRA_TITLE, "$name.${format.extension}"),
@@ -803,7 +857,7 @@ class MainActivity : Activity() {
                 .setPositiveButton("Impor PDF") { _, _ -> openPdfPicker() }.show()
         }) { doc ->
             cancelTransfer = null
-            openPage(doc, 0)
+            showDocument(doc, 0)
         }
     }
 
@@ -830,7 +884,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun save(retry: Boolean = false, action: () -> Unit) {
+    private fun save(key: PageKey, retry: Boolean = false, action: () -> Unit) {
         pendingSaves++
         updateStatus()
         ScratchStore.worker.execute {
@@ -838,8 +892,10 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (!isDestroyed) {
                     pendingSaves--
-                    if (retry || !succeeded) saveFailed = !succeeded
+                    if (!succeeded) failedSaves.add(key)
+                    else if (retry) failedSaves.remove(key)
                     updateStatus()
+                    loadPages()
                 }
             }
         }
@@ -873,14 +929,15 @@ class MainActivity : Activity() {
         libraryPanel.setUsable(canSwitch)
         enabled(export, canSwitch && pageLoaded)
         enabled(pageActions, canSwitch && pageLoaded)
-        enabled(previous, canSwitch && pageLoaded && pageIndex > 0)
-        enabled(next, canSwitch && pageLoaded && pageIndex + 1 < document.pageCount)
+        enabled(previous, pad.ready && pageIndex > 0)
+        enabled(next, pad.ready && pageIndex + 1 < document.pageCount)
         addPage.visibility = if (document.fileName == null) View.VISIBLE else View.GONE
         enabled(addPage, canSwitch && pageLoaded && document.pageCount < DocumentFiles.MAX_PAGES)
         documentTitle.text = document.title
         lasso.text = pad.tool.label
         val pageText = when (pad.tool) {
             InkTool.PEN -> R.string.page_count
+            InkTool.LINE -> R.string.page_count_line
             InkTool.DELETE -> R.string.page_count_lasso_delete
             InkTool.MOVE -> R.string.page_count_lasso_move
         }
@@ -891,9 +948,9 @@ class MainActivity : Activity() {
     private fun updateZoom() {
         val value = getString(R.string.zoom_percentage, (pad.zoom * 100).roundToInt())
         if (zoomLevel.text != value) zoomLevel.text = value
-        enabled(zoomOut, pad.ready && pad.zoom > 1f)
-        enabled(zoomIn, pad.ready && pad.zoom < 4f)
-        enabled(fit, pad.ready && pad.zoom > 1f)
+        enabled(zoomOut, pad.ready && pad.canZoomOut)
+        enabled(zoomIn, pad.ready && pad.canZoomIn)
+        enabled(fit, pad.ready)
     }
 
     private fun enabled(view: View, on: Boolean) {
@@ -909,26 +966,22 @@ class MainActivity : Activity() {
         android.widget.Toast.makeText(this, text, if (long) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT).show()
     }
 
-    private fun updatePen(persist: Boolean = true) {
-        val scale = maxOf(pad.pageSize.width, pad.pageSize.height) / 842f
-        pad.setPen(COLORS[colorIndex], WIDTHS[widthIndex] * scale, pressure)
-        if (persist) {
-            getSharedPreferences("pen", MODE_PRIVATE).edit()
-                .putInt("color", colorIndex).putInt("width", widthIndex)
-                .putBoolean("pressure", pressure).apply()
-        }
+    private fun updatePen() {
+        pad.setPen(COLORS[colorIndex], WIDTHS[widthIndex])
+        getSharedPreferences("pen", MODE_PRIVATE).edit()
+            .putInt("color", colorIndex).putInt("width", widthIndex).apply()
     }
-
-    private fun pressureLabel() = if (pressure) "Tekanan aktif" else "Tebal tetap"
 
     private fun confirmClear() {
         if (!idle() || pad.hasPendingInk) return
+        // The pages may still be gliding behind the dialog, so act on the page it names.
+        val page = pageIndex
         AlertDialog.Builder(this)
-            .setTitle("Hapus coretan di halaman ini?")
-            .setMessage("Semua coretan di halaman ini akan dihapus.")
+            .setTitle("Hapus coretan di halaman ${page + 1}?")
+            .setMessage("Semua coretan di halaman ${page + 1} akan dihapus.")
             .setNegativeButton("Batal", null)
             .setPositiveButton("Kosongkan") { _, _ ->
-                pad.clear()
+                pad.clear(page)
             }.show()
     }
 

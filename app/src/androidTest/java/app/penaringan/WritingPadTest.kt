@@ -84,6 +84,7 @@ class WritingPadTest {
             assertTrue(marks.single().stroke.inputs.hasPressure())
             assertInkVisible(first, pad)
 
+            SystemClock.sleep(350)
             instrumentation.runOnMainSync {
                 val finger = MotionEvent.TOOL_TYPE_FINGER
                 val left = Pointer(1, finger, 0.3f, y = 0.5f)
@@ -100,15 +101,12 @@ class WritingPadTest {
                 pad.changeZoom(2f)
             }
             assertInkVisible(first, pad, 0.375f)
+            dragFinger(pad, 0.6f, 0.48f)
+            instrumentation.runOnMainSync { assertEquals(2.5f, pad.zoom, 0.01f) }
+            assertInkVisible(first, pad, 0.255f)
+            dragFinger(pad, 0.48f, 0.6f)
             instrumentation.runOnMainSync {
                 val finger = Pointer(6, MotionEvent.TOOL_TYPE_FINGER, 0.5f, y = 0.6f)
-                gesture(pad, finger, finger.copy(y = 0.48f), finger.copy(y = 0.48f))
-                assertEquals(2.5f, pad.zoom, 0.01f)
-            }
-            assertInkVisible(first, pad, 0.255f)
-            instrumentation.runOnMainSync {
-                val finger = Pointer(6, MotionEvent.TOOL_TYPE_FINGER, 0.5f, y = 0.48f)
-                gesture(pad, finger, finger.copy(y = 0.6f), finger.copy(y = 0.6f))
                 val pen = Pointer(7, MotionEvent.TOOL_TYPE_STYLUS, 0.4f, y = 0.5f)
                 val down = SystemClock.uptimeMillis() - 60
                 val indexOne = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
@@ -125,21 +123,24 @@ class WritingPadTest {
             assertInkVisible(first, pad, 0.375f)
             instrumentation.runOnMainSync {
                 pad.fitPage()
-                pad.changeZoom(1.25f)
+                assertTrue(pad.zoom <= 1f)
+                pad.changeZoom(1f / pad.zoom)
+                pad.goTo(0)
+                assertEquals(1f, pad.zoom, 0.001f)
                 pad.tool = InkTool.MOVE
                 val point = Pointer(3, MotionEvent.TOOL_TYPE_STYLUS, 0.13f, y = 0.40f)
-                gesture(pad, point, point.copy(x = 0.87f), point.copy(x = 0.87f, y = 0.47f),
-                    point.copy(y = 0.47f), point)
+                gesture(pad, point, point.copy(x = 0.87f), point.copy(x = 0.87f, y = 0.50f),
+                    point.copy(y = 0.50f), point)
             }
             waitForSelection(pad)
             instrumentation.runOnMainSync {
-                val from = Pointer(4, MotionEvent.TOOL_TYPE_STYLUS, 0.48f, y = 0.4375f)
+                val from = Pointer(4, MotionEvent.TOOL_TYPE_STYLUS, 0.48f, y = 0.45f)
                 val down = SystemClock.uptimeMillis() - 50
                 send(pad, down, 0, MotionEvent.ACTION_DOWN, arrayOf(from))
                 send(pad, down, 10, MotionEvent.ACTION_MOVE, arrayOf(from.copy(y = 0.50f)))
                 send(pad, down, 20, MotionEvent.ACTION_CANCEL, arrayOf(from.copy(y = 0.50f)))
                 assertEquals(0f, pad.snapshot().single().offsetY, 0f)
-                gesture(pad, from, from.copy(y = 0.50f), from.copy(y = 0.56f))
+                gesture(pad, from, from.copy(y = 0.52f), from.copy(y = 0.56f))
                 assertEquals(0f, pad.snapshot().single().offsetX, 0.01f)
                 assertTrue(pad.snapshot().single().offsetY > 20f)
             }
@@ -158,10 +159,144 @@ class WritingPadTest {
                 assertTrue(restored.snapshot().single().offsetY > 20f)
                 assertEquals(1f, restored.zoom, 0f)
             }
-            assertInkVisible(second, restored, 0.548f)
+            assertInkVisible(second, restored, 0.56f)
         } finally {
             instrumentation.runOnMainSync { second.finish() }
         }
+    }
+
+    @Test
+    fun pagesScrollContinuouslyAndKeepTheirOwnInk() {
+        val document = ScratchStore(context).use { it.addDocument("Gulir", null, 12) }
+        val activity = launch()
+        try {
+            val pad = waitForPad(activity, document.title)
+            instrumentation.runOnMainSync {
+                assertEquals(12, pad.pageCount)
+                assertEquals(0, pad.currentPage)
+            }
+            repeat(2) { dragFinger(pad, 0.9f, 0.1f) }
+            instrumentation.runOnMainSync { assertEquals(1, pad.currentPage) }
+            waitUntil("page 2 did not load") { pad.missingPage() == null }
+            val pen = Pointer(9, MotionEvent.TOOL_TYPE_STYLUS, 0.3f)
+            instrumentation.runOnMainSync { gesture(pad, pen, pen.copy(x = 0.5f), pen.copy(x = 0.7f)) }
+            waitForSavedMark(PageKey(document.id, 1))
+            assertInkVisible(activity, pad)
+
+            // A quick swipe keeps gliding, and pages far away are dropped and loaded again.
+            SystemClock.sleep(350)
+            instrumentation.runOnMainSync {
+                val finger = Pointer(6, MotionEvent.TOOL_TYPE_FINGER, 0.5f, y = 0.8f)
+                val down = SystemClock.uptimeMillis() - 60
+                send(pad, down, 0, MotionEvent.ACTION_DOWN, arrayOf(finger))
+                for (step in 1..5) {
+                    send(pad, down, step * 10L, MotionEvent.ACTION_MOVE, arrayOf(finger.copy(y = 0.8f - step * 0.12f)))
+                }
+                send(pad, down, 55, MotionEvent.ACTION_UP, arrayOf(finger.copy(y = 0.2f)))
+            }
+            waitUntil("the swipe did not glide") { pad.currentPage >= 3 }
+            instrumentation.runOnMainSync { pad.goTo(11) }
+            waitUntil("the last page did not load") { pad.currentPage == 11 && pad.missingPage() == null }
+            waitUntil("page 2 was not released") { pad.snapshot(1).isEmpty() }
+            instrumentation.runOnMainSync {
+                assertTrue(pad.canUndo)
+                pad.undo()
+                assertEquals(1, pad.currentPage)
+            }
+            waitForSavedMark(PageKey(document.id, 1)) { it.isEmpty() }
+            instrumentation.runOnMainSync { assertTrue(!pad.canUndo) }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            ScratchStore(context).use { it.deleteDocument(document.id) }
+        }
+    }
+
+    @Test
+    fun lineToolSavesOneStraightStrokeThatTheLassoCanSelect() {
+        val document = ScratchStore(context).use { it.addDocument("Garis", null, 1) }
+        val activity = launch()
+        try {
+            val pad = waitForPad(activity, document.title)
+            instrumentation.runOnMainSync {
+                pad.tool = InkTool.LINE
+                val pen = Pointer(9, MotionEvent.TOOL_TYPE_STYLUS, 0.2f, y = 0.3f)
+                // A tap and a cancelled line leave nothing behind.
+                gesture(pad, pen, pen, pen)
+                val down = SystemClock.uptimeMillis() - 30
+                send(pad, down, 0, MotionEvent.ACTION_DOWN, arrayOf(pen))
+                send(pad, down, 10, MotionEvent.ACTION_MOVE, arrayOf(pen.copy(x = 0.6f)))
+                send(pad, down, 20, MotionEvent.ACTION_CANCEL, arrayOf(pen.copy(x = 0.6f)))
+                assertTrue(pad.snapshot().isEmpty())
+                // The path wanders, but only its ends matter.
+                gesture(pad, pen, pen.copy(x = 0.5f, y = 0.6f), pen.copy(x = 0.7f, y = 0.45f))
+                assertEquals(1, pad.snapshot().size)
+            }
+            val saved = waitForSavedMark(PageKey(document.id, 0)).single()
+            val box = checkNotNull(saved.stroke.shape.computeBoundingBox())
+            instrumentation.runOnMainSync {
+                val perUnit = pad.width * 0.5f / (box.xMax - box.xMin)
+                assertEquals(pad.height * 0.15f, (box.yMax - box.yMin) * perUnit, 25f)
+            }
+            assertInkVisible(activity, pad, 0.375f)
+            instrumentation.runOnMainSync {
+                pad.tool = InkTool.MOVE
+                val corner = Pointer(3, MotionEvent.TOOL_TYPE_STYLUS, 0.4f, y = 0.3f)
+                gesture(pad, corner, corner.copy(x = 0.5f), corner.copy(x = 0.5f, y = 0.5f), corner.copy(y = 0.5f), corner)
+            }
+            waitForSelection(pad)
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            ScratchStore(context).use { it.deleteDocument(document.id) }
+        }
+    }
+
+    @Test
+    fun documentsInFoldersLeaveTheTopLevelButStaySearchable() {
+        val (folder, document) = ScratchStore(context).use { store ->
+            val folder = store.addFolder("Semester uji")
+            folder to store.addDocument("Kalkulus uji", null, 1)
+        }
+        try {
+            instrumentation.runOnMainSync {
+                val panel = LibraryPanel(context)
+                fun shown(): List<String> {
+                    val list = checkNotNull(findView(panel, ListView::class.java))
+                    return (0 until list.adapter.count).map { index ->
+                        val row = list.adapter.getView(index, null, list)
+                        checkNotNull(findView(row, TextView::class.java)).text.toString()
+                    }
+                }
+                ScratchStore(context).use { store ->
+                    panel.display(store.library(), null)
+                    assertTrue("Kalkulus uji" in shown())
+                    store.moveDocument(document.id, folder)
+                    panel.display(store.library(), null)
+                    assertTrue("Kalkulus uji" !in shown())
+                    assertTrue("Semester uji" in shown())
+                    panel.display(store.library(), folder)
+                    assertEquals(listOf("Kalkulus uji"), shown())
+                    panel.display(store.library(), null)
+                    checkNotNull(findView(panel, android.widget.EditText::class.java)).setText("kalkulus")
+                    assertEquals(listOf("Kalkulus uji"), shown())
+                }
+            }
+        } finally {
+            ScratchStore(context).use { store ->
+                store.deleteDocument(document.id)
+                store.deleteEmptyFolder(folder)
+            }
+        }
+    }
+
+    private fun waitUntil(failure: String, condition: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            var met = false
+            instrumentation.runOnMainSync { met = condition() }
+            if (met) return
+            SystemClock.sleep(25)
+        }
+        error(failure)
     }
 
     private fun assertInkVisible(activity: MainActivity, pad: WritingPad, fractionY: Float = 0.45f) {
@@ -202,7 +337,7 @@ class WritingPadTest {
         Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
     ) as MainActivity
 
-    private fun waitForPad(activity: MainActivity): WritingPad {
+    private fun waitForPad(activity: MainActivity, title: String = "Catatan"): WritingPad {
         val deadline = SystemClock.uptimeMillis() + 10_000
         var opened = false
         while (SystemClock.uptimeMillis() < deadline) {
@@ -210,9 +345,11 @@ class WritingPadTest {
             instrumentation.runOnMainSync {
                 if (!opened) {
                     val list = findView(activity.window.decorView, ListView::class.java)
-                    val row = list?.getChildAt(0)
-                    if (row != null && list.count == 1) {
-                        opened = list.performItemClick(row, 0, list.adapter.getItemId(0))
+                    for (index in 0 until (list?.childCount ?: 0)) {
+                        val row = checkNotNull(list).getChildAt(index)
+                        if (!opened && findText(row, title) != null) {
+                            opened = list.performItemClick(row, index, list.adapter.getItemId(index))
+                        }
                     }
                 }
                 pad = findPad(activity.window.decorView)?.takeIf { it.ready && it.width > 0 }
@@ -223,11 +360,13 @@ class WritingPadTest {
         error("Writing area did not load")
     }
 
-    private fun waitForSavedMark(matches: (List<InkMark>) -> Boolean = { it.isNotEmpty() }): List<InkMark> {
+    private fun waitForSavedMark(
+        key: PageKey = PageKey(), matches: (List<InkMark>) -> Boolean = { it.isNotEmpty() },
+    ): List<InkMark> {
         val deadline = SystemClock.uptimeMillis() + 10_000
         ScratchStore(context).use { store ->
             while (SystemClock.uptimeMillis() < deadline) {
-                val marks = store.load()
+                val marks = store.load(key)
                 if (matches(marks)) return marks
                 SystemClock.sleep(25)
             }
@@ -244,6 +383,23 @@ class WritingPadTest {
             SystemClock.sleep(25)
         }
         error("Lasso did not select the existing mark")
+    }
+
+    /** Drags one finger and holds it still before lifting, so the pages do not keep gliding. */
+    private fun dragFinger(pad: WritingPad, fromY: Float, toY: Float) {
+        // Outside the short window in which touches after a pen stroke count as a palm.
+        SystemClock.sleep(350)
+        instrumentation.runOnMainSync {
+            val finger = Pointer(6, MotionEvent.TOOL_TYPE_FINGER, 0.5f, y = fromY)
+            val down = SystemClock.uptimeMillis()
+            send(pad, down, 0, MotionEvent.ACTION_DOWN, arrayOf(finger))
+            for (step in 1..10) {
+                val y = fromY + (toY - fromY) * step / 10
+                send(pad, down, step * 10L, MotionEvent.ACTION_MOVE, arrayOf(finger.copy(y = y)))
+            }
+            send(pad, down, 400, MotionEvent.ACTION_MOVE, arrayOf(finger.copy(y = toY)))
+            send(pad, down, 500, MotionEvent.ACTION_UP, arrayOf(finger.copy(y = toY)))
+        }
     }
 
     private fun gesture(pad: WritingPad, vararg points: Pointer) {
