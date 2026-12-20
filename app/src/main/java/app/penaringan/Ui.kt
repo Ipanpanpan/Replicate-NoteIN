@@ -66,7 +66,11 @@ internal object Ui {
         setTextColor(ink)
         // Inset inside the 48 dp target, so neighbouring buttons do not touch.
         val shape = context.rounded(fill, 12)
+        // An inset background replaces the padding with its insets, so put the padding back.
+        val start = paddingStart
+        val end = paddingEnd
         background = android.graphics.drawable.InsetDrawable(shape, 0, context.dp(4), 0, context.dp(4))
+        setPaddingRelative(start, 0, end, 0)
         foreground = RippleDrawable(ColorStateList.valueOf(0x242f6b52), null, shape)
     }
 

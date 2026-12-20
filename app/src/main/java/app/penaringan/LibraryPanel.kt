@@ -177,7 +177,6 @@ internal class LibraryPanel(context: Context) : LinearLayout(context) {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = context.dp(72)
             descendantFocusability = FOCUS_BLOCK_DESCENDANTS
-            setPadding(context.dp(14), 0, context.dp(4), 0)
             // Each row is a card, with a gap to the next one.
             val card = context.rounded(Ui.SURFACE, 16, Ui.OUTLINE)
             background = android.graphics.drawable.InsetDrawable(card, 0, context.dp(4), 0, context.dp(4))
@@ -185,6 +184,8 @@ internal class LibraryPanel(context: Context) : LinearLayout(context) {
                 android.content.res.ColorStateList.valueOf(0x182f6b52), null,
                 android.graphics.drawable.InsetDrawable(context.rounded(Ui.SURFACE, 16), 0, context.dp(4), 0, context.dp(4)),
             )
+            // After the background, which would otherwise replace this padding with its insets.
+            setPadding(context.dp(14), context.dp(4), context.dp(4), context.dp(4))
             addView(badge, LayoutParams(context.dp(40), context.dp(40)))
             addView(LinearLayout(context).apply {
                 orientation = VERTICAL

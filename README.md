@@ -69,4 +69,4 @@ Tes instrumentasi memakai sentuhan sintetis pada APK debug dan mengosongkan hala
 
 - Delapan tes JVM dan sebelas tes instrumentasi lulus langsung di Redmi Pad 2 fisik (Android 16, posisi potret). Pengujian mencakup sisip halaman di awal, tengah, dan akhir buku, halaman kosong di tengah PDF impor beserta ukurannya, ekspor PDF dengan halaman tambahan, dan migrasi data 1.2.0 (halaman yang pernah dihapus tetap tersembunyi). Tes konversi slide dilewati karena konverter tidak terpasang.
 - Tes gulir mengandaikan tablet dalam posisi potret. Dalam posisi lanskap satu halaman lebih tinggi dari layar, sehingga dua usapan belum mencapai halaman berikutnya.
-- Build debug dan lint lulus tanpa error. APK rilis belum ditandatangani dan belum dipasang di atas 1.2.0 di perangkat.
+- Build debug dan lint lulus tanpa error. APK rilis ditandatangani dengan sertifikat yang sama dengan 1.2.0 dan dipasang di atas 1.2.0 di Redmi Pad 2. Folder, buku, dan coretan lama tetap utuh dan aplikasi berjalan tanpa crash.
