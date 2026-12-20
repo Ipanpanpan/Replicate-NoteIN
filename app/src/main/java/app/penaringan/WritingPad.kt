@@ -83,6 +83,7 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
     private var velocity: VelocityTracker? = null
     private val fling = Fling()
     private var penInTouchStream = false
+    private var twoFingerTap: TwoFingerTap? = null
     private var lastPenTime = 0L
     private val lassoPoints = ArrayList<InkPoint>()
     private val mappedPoint = FloatArray(2)
@@ -105,6 +106,7 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
     var onEdit: (Int, MarkEdit) -> Unit = { _, _ -> }
     var onLasso: (Int, Lasso) -> Unit = { _, _ -> }
     var onViewportChanged: () -> Unit = {}
+    var onTwoFingerTap: () -> Unit = {}
     val pageCount get() = pages.size
     val currentPage get() = viewport.current
     val hasMarks get() = pages[currentPage].marks.isNotEmpty()
@@ -395,6 +397,7 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
             lastPenTime = event.eventTime
         }
         if (!penInTouchStream && !hasPendingInk) trackNavigation(event)
+        trackTwoFingerTap(event)
         return when (tool) {
             InkTool.PEN -> trackPen(event)
             InkTool.LINE -> trackLine(event)
@@ -479,6 +482,46 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
         if (line == null) return
         line = null
         paper.invalidate()
+    }
+
+    /** Two fingers that land together and lift without moving. */
+    private class TwoFingerTap(val start: Long) {
+        val origins = HashMap<Int, InkPoint>()
+        var failed = false
+    }
+
+    /**
+     * Reports a quick two-finger tap, the shortcut for undo. Any movement, a third touch, the pen, or a
+     * touch the system cancels as a palm makes the gesture something else.
+     */
+    private fun trackTwoFingerTap(event: MotionEvent) {
+        val tap = twoFingerTap
+        fun isFinger(index: Int) = event.getToolType(index) == MotionEvent.TOOL_TYPE_FINGER
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> twoFingerTap = if (isFinger(0) && !penInTouchStream) {
+                TwoFingerTap(event.eventTime).apply { origins[event.getPointerId(0)] = InkPoint(event.getX(0), event.getY(0)) }
+            } else null
+            MotionEvent.ACTION_POINTER_DOWN -> tap?.let {
+                val index = event.actionIndex
+                if (it.origins.size >= 2 || !isFinger(index) || event.eventTime - it.start > TAP_LANDING_MS) it.failed = true
+                else it.origins[event.getPointerId(index)] = InkPoint(event.getX(index), event.getY(index))
+            }
+            MotionEvent.ACTION_MOVE -> tap?.let {
+                val moved = it.origins.any { (id, origin) ->
+                    val index = event.findPointerIndex(id)
+                    index >= 0 && hypot(event.getX(index) - origin.x, event.getY(index) - origin.y) > touchSlop * 2
+                }
+                if (moved) it.failed = true
+            }
+            MotionEvent.ACTION_POINTER_UP -> if (event.wasCanceled()) tap?.failed = true
+            MotionEvent.ACTION_UP -> {
+                twoFingerTap = null
+                if (tap != null && !tap.failed && tap.origins.size == 2 && !penInTouchStream && !event.wasCanceled() &&
+                    event.eventTime - tap.start <= TAP_DURATION_MS
+                ) onTwoFingerTap()
+            }
+            MotionEvent.ACTION_CANCEL -> twoFingerTap = null
+        }
     }
 
     private data class Pinch(val first: Int, val second: Int, val x: Float, val y: Float, val span: Float)
@@ -864,6 +907,12 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
         private const val CHUNK_SIZE = 64
         private const val KEEP_PAGES = 2
         private const val PALM_GUARD_MS = 300L
+
+        /** The second finger must land this soon after the first. */
+        private const val TAP_LANDING_MS = 150L
+
+        /** Both fingers must lift this soon after the first one landed. */
+        private const val TAP_DURATION_MS = 350L
         private const val MIN_LINE_LENGTH = 2f
     }
 }

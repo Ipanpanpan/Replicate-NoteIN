@@ -109,6 +109,13 @@ class MainActivity : Activity() {
             }
         }
         pad.onViewportChanged = ::viewportChanged
+        // Tapping with two fingers undoes, like the Urungkan button. A short buzz confirms it.
+        pad.onTwoFingerTap = {
+            if (idle() && pad.canUndo) {
+                pad.undo()
+                pad.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+            }
+        }
         awaitingPicker = savedInstanceState?.getBoolean("picker") ?: false
         fullScreen = savedInstanceState?.getBoolean("fullScreen") ?: false
         folderId = savedInstanceState?.takeIf { it.containsKey("folder") }?.getLong("folder")

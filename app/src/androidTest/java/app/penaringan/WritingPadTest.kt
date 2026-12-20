@@ -360,6 +360,46 @@ class WritingPadTest {
         error("Writing area did not load")
     }
 
+    @Test
+    fun twoFingerTapUndoesButAPinchDoesNot() {
+        val document = ScratchStore(context).use { it.addDocument("Ketuk dua jari", null, 1) }
+        val activity = launch()
+        try {
+            val pad = waitForPad(activity, document.title)
+            instrumentation.runOnMainSync {
+                pad.tool = InkTool.LINE
+                val pen = Pointer(9, MotionEvent.TOOL_TYPE_STYLUS, 0.2f, y = 0.3f)
+                gesture(pad, pen, pen.copy(x = 0.7f))
+                assertEquals(1, pad.snapshot().size)
+            }
+            waitForSavedMark(PageKey(document.id, 0))
+            // Outside the window in which touches after the pen count as a palm.
+            SystemClock.sleep(400)
+            val first = Pointer(1, MotionEvent.TOOL_TYPE_FINGER, 0.4f, y = 0.5f)
+            val second = Pointer(2, MotionEvent.TOOL_TYPE_FINGER, 0.6f, y = 0.5f)
+            fun twoFingers(spread: Float) {
+                val down = SystemClock.uptimeMillis()
+                val apart = second.copy(x = second.x + spread)
+                send(pad, down, 0, MotionEvent.ACTION_DOWN, arrayOf(first))
+                send(pad, down, 30, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), arrayOf(first, second))
+                send(pad, down, 60, MotionEvent.ACTION_MOVE, arrayOf(first, apart))
+                send(pad, down, 120, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), arrayOf(first, apart))
+                send(pad, down, 150, MotionEvent.ACTION_UP, arrayOf(first))
+            }
+            instrumentation.runOnMainSync {
+                twoFingers(spread = 0.2f)
+                assertEquals(1, pad.snapshot().size)
+                twoFingers(spread = 0f)
+                assertTrue(pad.snapshot().isEmpty())
+                assertTrue(!pad.canUndo)
+            }
+            waitForSavedMark(PageKey(document.id, 0)) { it.isEmpty() }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            ScratchStore(context).use { it.deleteDocument(document.id) }
+        }
+    }
+
     private fun waitForSavedMark(
         key: PageKey = PageKey(), matches: (List<InkMark>) -> Boolean = { it.isNotEmpty() },
     ): List<InkMark> {
