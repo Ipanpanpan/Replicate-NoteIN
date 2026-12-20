@@ -12,6 +12,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
+import app.penaringan.Ui.dp
+import app.penaringan.Ui.rounded
 
 internal class LibraryPanel(context: Context) : LinearLayout(context) {
     private sealed interface Row {
@@ -21,15 +23,29 @@ internal class LibraryPanel(context: Context) : LinearLayout(context) {
 
     private val adapter = Rows()
     private val search = EditText(context).apply {
-        hint = "Cari judul"
+        hint = "Cari judul catatan"
         contentDescription = "Cari judul catatan"
         setSingleLine()
+        textSize = 15f
+        setTextColor(Ui.INK)
+        setHintTextColor(Ui.MUTED)
+        setPadding(context.dp(16), 0, context.dp(16), 0)
+        background = context.rounded(Ui.SURFACE, 14, Ui.OUTLINE)
     }
     private val empty = TextView(context).apply {
         gravity = Gravity.CENTER
-        setPadding(dp(16), dp(12), dp(16), dp(12))
+        textSize = 15f
+        setTextColor(Ui.MUTED)
+        setLineSpacing(0f, 1.25f)
+        setPadding(context.dp(24), context.dp(12), context.dp(24), context.dp(48))
     }
-    private val list = ListView(context)
+    private val list = ListView(context).apply {
+        divider = null
+        dividerHeight = 0
+        selector = android.graphics.drawable.ColorDrawable(0)
+        clipToPadding = false
+        setPadding(0, context.dp(4), 0, context.dp(16))
+    }
     private var items = NotebookLibrary(emptyList(), emptyList())
     private var currentFolder: Long? = null
     private var usable = true
@@ -41,8 +57,8 @@ internal class LibraryPanel(context: Context) : LinearLayout(context) {
 
     init {
         orientation = VERTICAL
-        setPadding(dp(12), 0, dp(12), 0)
-        addView(search, LayoutParams(-1, dp(52)))
+        setPadding(context.dp(16), 0, context.dp(16), 0)
+        addView(search, LayoutParams(-1, context.dp(48)).apply { bottomMargin = context.dp(8) })
         val content = FrameLayout(context).apply {
             addView(list, FrameLayout.LayoutParams(-1, -1))
             addView(empty, FrameLayout.LayoutParams(-1, -1))
@@ -96,14 +112,12 @@ internal class LibraryPanel(context: Context) : LinearLayout(context) {
             }
         }
         empty.text = when {
-            query.isNotEmpty() -> "Tidak ada judul yang cocok."
-            currentFolder != null -> "Folder ini kosong."
-            else -> "Belum ada catatan."
+            query.isNotEmpty() -> "Tidak ada judul yang cocok dengan “$query”."
+            currentFolder != null -> "Folder ini masih kosong.\nKetuk + Buku atau Impor untuk mengisinya."
+            else -> "Belum ada catatan.\nKetuk + Buku untuk mulai menulis, atau Impor PDF dan slide."
         }
         adapter.notifyDataSetChanged()
     }
-
-    private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     private inner class Rows : BaseAdapter() {
         var items = emptyList<Row>()
@@ -115,14 +129,17 @@ internal class LibraryPanel(context: Context) : LinearLayout(context) {
             val line = recycled as? LibraryRow ?: LibraryRow()
             when (val row = getItem(position)) {
                 is Row.Folder -> {
+                    line.badge.show(Badge.Kind.FOLDER, row.item.title)
                     line.title.text = row.item.title
                     line.detail.text = context.getString(R.string.folder_detail, row.documentCount)
                     line.menu.contentDescription = "Kelola folder ${row.item.title}"
                     line.menu.setOnClickListener { if (usable) manageFolder(row.item) }
                 }
                 is Row.Document -> {
+                    val book = row.item.fileName == null
+                    line.badge.show(if (book) Badge.Kind.BOOK else Badge.Kind.IMPORTED, row.item.title)
                     line.title.text = row.item.title
-                    val kind = if (row.item.fileName == null) "Buku" else "Dokumen impor"
+                    val kind = if (book) "Buku" else "Dokumen impor"
                     line.detail.text = listOfNotNull(kind, "${row.item.pageCount} halaman", row.place).joinToString(" · ")
                     line.menu.contentDescription = "Kelola ${row.item.title}"
                     line.menu.setOnClickListener { if (usable) manageDocument(row.item) }
@@ -133,26 +150,49 @@ internal class LibraryPanel(context: Context) : LinearLayout(context) {
     }
 
     private inner class LibraryRow : LinearLayout(context) {
-        val title = TextView(context).apply { textSize = 17f }
-        val detail = TextView(context).apply { textSize = 12f }
+        val badge = Badge(context)
+        val title = TextView(context).apply {
+            textSize = 16f
+            setTextColor(Ui.INK)
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val detail = TextView(context).apply {
+            textSize = 13f
+            setTextColor(Ui.MUTED)
+        }
         val menu = TextView(context).apply {
             text = "⋮"
-            textSize = 24f
+            textSize = 22f
+            setTextColor(Ui.MUTED)
             gravity = Gravity.CENTER
             isFocusable = true
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x242f6b52), null, context.rounded(Ui.SURFACE, 24),
+            )
         }
 
         init {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(64)
+            minimumHeight = context.dp(72)
             descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+            setPadding(context.dp(14), 0, context.dp(4), 0)
+            // Each row is a card, with a gap to the next one.
+            val card = context.rounded(Ui.SURFACE, 16, Ui.OUTLINE)
+            background = android.graphics.drawable.InsetDrawable(card, 0, context.dp(4), 0, context.dp(4))
+            foreground = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x182f6b52), null,
+                android.graphics.drawable.InsetDrawable(context.rounded(Ui.SURFACE, 16), 0, context.dp(4), 0, context.dp(4)),
+            )
+            addView(badge, LayoutParams(context.dp(40), context.dp(40)))
             addView(LinearLayout(context).apply {
                 orientation = VERTICAL
-                setPadding(dp(10), dp(8), dp(8), dp(8))
+                setPadding(context.dp(14), context.dp(14), context.dp(8), context.dp(14))
                 addView(title)
                 addView(detail)
             }, LayoutParams(0, -2, 1f))
-            addView(menu, LayoutParams(dp(56), dp(52)))
+            addView(menu, LayoutParams(context.dp(48), context.dp(48)))
         }
     }
 }

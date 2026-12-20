@@ -174,14 +174,37 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
         if (undoWhenLoaded == page) undo()
     }
 
-    /** Adds an empty page at the end and scrolls to it. Ink, zoom, and undo history stay as they are. */
-    fun addPage(size: PageSize) {
+    fun pageSize(page: Int) = viewport.size(page)
+
+    /** Adds an empty page as page [index] and scrolls to it. Zoom and undo history stay with their pages. */
+    fun insertPage(index: Int, size: PageSize) {
         cancelPen()
         clearSelection()
-        val sizes = pages.indices.map(viewport::size) + size
-        pages.add(Page().apply { loaded = true })
-        viewport.setPages(sizes, sizes.lastIndex, keepZoom = true)
+        val sizes = pages.indices.mapTo(ArrayList<PageSize>(), viewport::size).apply { add(index, size) }
+        pages.add(index, Page().apply { loaded = true })
+        moveHistory { page -> if (page >= index) page + 1 else page }
+        viewport.setPages(sizes, index, keepZoom = true)
         viewportChanged()
+    }
+
+    /** Removes page [index] with its undo history and shows the page that takes its place. */
+    fun removePage(index: Int) {
+        cancelPen()
+        clearSelection()
+        val sizes = pages.indices.filter { it != index }.map(viewport::size)
+        pages.removeAt(index).unload()
+        moveHistory { page -> if (page > index) page - 1 else page.takeIf { it < index } }
+        viewport.setPages(sizes, minOf(index, sizes.lastIndex), keepZoom = true)
+        viewportChanged()
+    }
+
+    /** Renumbers undo steps after pages move. Steps mapped to null are dropped. */
+    private fun moveHistory(move: (Int) -> Int?) {
+        val kept = history.mapNotNull { step -> move(step.page)?.let { step.copy(page = it) } }
+        history.clear()
+        history.addAll(kept)
+        historyBytes = kept.sumOf { it.edit.estimatedBytes() }
+        undoWhenLoaded = undoWhenLoaded?.let(move)
     }
 
     /** The next page worth loading, starting with what is on screen. */

@@ -1,16 +1,16 @@
 # PenaRingan
 
-Aplikasi Android untuk menulis dengan Redmi Smart Pen. Versi **1.2.0** menampilkan semua halaman dalam satu gulungan ke bawah dan menambahkan alat garis lurus. Pena mendukung enam warna dan tiga ukuran dengan tebal tetap. Jari tidak menghasilkan tinta.
+Aplikasi Android untuk menulis dengan Redmi Smart Pen. Versi **1.3.0** bisa menambah dan menghapus halaman di setiap buku dan dokumen impor, dengan tampilan yang lebih rapi dan ramah. Pena mendukung enam warna dan tiga ukuran dengan tebal tetap. Jari tidak menghasilkan tinta.
 
 ## Instal dan uji pada Redmi Pad 2
 
-1. Salin `dist/PenaRingan-1.2.0.apk` ke Redmi Pad 2. Buka dari aplikasi File dan pasang langsung di atas versi lama agar data tersimpan. Buku lama **Catatan** dan dokumen impor muncul di **Perpustakaan**.
-2. Gunakan **+ Folder**, **+ Buku**, atau **Impor**. Menu **⋮** pada baris buku atau dokumen berisi tindakan ganti judul, pindah folder, dan hapus. Dokumen yang dipindah ke folder hanya muncul di dalam folder itu. Ketuk **‹ Perpustakaan** untuk keluar dari folder. Pencarian dari halaman utama juga mencari di dalam folder. Dalam buku, **+ Halaman** menambah halaman di akhir.
+1. Salin `dist/PenaRingan-1.3.0.apk` ke Redmi Pad 2. Buka dari aplikasi File dan pasang langsung di atas versi lama agar data tersimpan. Buku lama **Catatan** dan dokumen impor muncul di **Perpustakaan**.
+2. Gunakan **+ Buku baru**, **Impor PDF / slide**, atau **+ Folder**. Menu **⋮** pada baris buku atau dokumen berisi tindakan ganti judul, pindah folder, dan hapus. Dokumen yang dipindah ke folder hanya muncul di dalam folder itu. Ketuk **‹ Perpustakaan** untuk keluar dari folder. Pencarian dari halaman utama juga mencari di dalam folder.
 3. Ketuk nama alat tulis dan pilih **Garis** untuk membuat garis lurus dari titik pena menyentuh sampai titik pena diangkat. Pilih **Lasso Pindah** untuk memindahkan coretan. Lingkari coretan dengan pena, lalu seret kotaknya. Pilih **Lasso Hapus** untuk menghapus dengan cara melingkari. **Urungkan** membatalkan tindakan terakhir dan menggulir ke halamannya.
 4. Geser dengan satu jari ke atas atau bawah untuk menggulir semua halaman. Cubit dengan dua jari atau gunakan **−** dan **+** untuk mengatur zoom hingga 400%. Zoom 100% berarti selebar layar. Sentuhan jari tidak menggeser halaman selama pena menulis dan sesaat sesudahnya. Gunakan panah untuk melompat satu halaman, atau **Pas Halaman** untuk melihat satu halaman utuh.
 5. Ketuk **Layar penuh** untuk menyembunyikan bilah Android dan memakai toolbar ringkas. Ketuk **Keluar** atau tombol Kembali untuk menampilkan editor biasa.
 6. Ketuk **Ekspor**. PDF mencakup semua halaman dalam satu file. PNG mencakup halaman aktif. Keduanya menyertakan tulisan tangan dan menggunakan halaman penuh. PDF ekspor berbasis gambar. Ketuk status **Batal** untuk membatalkan ekspor yang sedang berlangsung.
-7. Dari menu halaman **⋮**, pilih **Hapus halaman ini** untuk menghapus halaman dan coretannya. Buku atau dokumen harus tetap memiliki minimal satu halaman. Dokumen impor menyimpan perubahan pada salinan PenaRingan.
+7. Di bilah bawah editor, ketuk **+ Halaman** untuk menambah halaman kosong sesudah atau sebelum halaman aktif, atau di akhir. Ini berlaku untuk buku dan dokumen impor (PDF, PowerPoint, Word). Halaman kosong di dokumen impor mengikuti ukuran halaman yang sedang dilihat, jadi slide mendapat halaman melebar. Ketuk **Hapus halaman** untuk menghapus halaman aktif beserta coretannya. Kedua tindakan juga ada di menu **⋮**. Buku atau dokumen harus tetap memiliki minimal satu halaman. Dokumen impor menyimpan perubahan pada salinan PenaRingan. File asli tidak berubah.
 8. Pasang juga `dist/Konverter-PenaRingan-1.0.0-uji-arm64.apk` untuk memakai **Impor → PowerPoint (layout slide)**. Konverter mengubah PPT/PPTX menjadi PDF di perangkat. APK ARM64 ini sudah lolos build, lint, pemeriksaan izin, dan tanda tangan. Pengujian langsung pada Redmi Pad 2 masih diperlukan. Impor **Word (teks)** tetap menata ulang isi DOCX. [Panduan build konverter](tools/slide-engine/README.md)
 
 PDF impor dibatasi 64 MB, Office 16 MB, dan tiap dokumen maksimal 300 halaman. Dokumen terkunci perlu dibuka dan disimpan tanpa kata sandi oleh pemiliknya sebelum diimpor.
@@ -64,3 +64,9 @@ Tes instrumentasi memakai sentuhan sintetis pada APK debug dan mengosongkan hala
 - Delapan tes JVM dan sembilan tes emulator Android 16 (1600×2560, RAM 4 GB) lulus. Pengujian mencakup gulir menerus, tinta per halaman, Undo lintas halaman, alat garis, isi folder, dan ukuran halaman PDF. Tes konversi slide dilewati karena konverter tidak terpasang di emulator.
 - APK rilis lolos lint dan verifikasi tanda tangan, lalu dipasang di atas 1.1.0 di emulator. Folder, buku, dan coretan bertekanan dari versi lama tetap utuh.
 - PDF 40 halaman campuran potret dan lanskap memakai sekitar 100 MB memori (PSS) setelah digulir sampai akhir. Kelancaran gulir dan penolakan telapak tangan di Redmi Pad 2 fisik masih perlu diuji.
+
+## Validasi 1.3.0
+
+- Delapan tes JVM dan sebelas tes instrumentasi lulus langsung di Redmi Pad 2 fisik (Android 16, posisi potret). Pengujian mencakup sisip halaman di awal, tengah, dan akhir buku, halaman kosong di tengah PDF impor beserta ukurannya, ekspor PDF dengan halaman tambahan, dan migrasi data 1.2.0 (halaman yang pernah dihapus tetap tersembunyi). Tes konversi slide dilewati karena konverter tidak terpasang.
+- Tes gulir mengandaikan tablet dalam posisi potret. Dalam posisi lanskap satu halaman lebih tinggi dari layar, sehingga dua usapan belum mencapai halaman berikutnya.
+- Build debug dan lint lulus tanpa error. APK rilis belum ditandatangani dan belum dipasang di atas 1.2.0 di perangkat.

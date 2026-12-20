@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.net.Uri
@@ -20,9 +19,14 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.text.InputFilter
+import app.penaringan.Ui.button
+import app.penaringan.Ui.divider
+import app.penaringan.Ui.rounded
+import app.penaringan.Ui.text
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
@@ -54,10 +58,13 @@ class MainActivity : Activity() {
     private lateinit var libraryPane: LinearLayout
     private lateinit var libraryPanel: LibraryPanel
     private lateinit var libraryHeading: TextView
+    private lateinit var librarySummary: TextView
     private lateinit var closeFolder: TextView
     private lateinit var newBook: TextView
     private lateinit var newFolder: TextView
     private lateinit var addPage: TextView
+    private lateinit var removePage: TextView
+    private lateinit var tint: TextView
     private lateinit var zoomOut: TextView
     private lateinit var zoomIn: TextView
     private lateinit var fit: TextView
@@ -139,9 +146,19 @@ class MainActivity : Activity() {
         rootView = root
         appHeader = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), 0, dp(12), 0)
-            minimumHeight = dp(56)
-            addView(label("PenaRingan", 23).apply {
+            setPadding(dp(16), 0, dp(12), 0)
+            minimumHeight = dp(60)
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_penaringan)
+                clipToOutline = true
+                outlineProvider = object : android.view.ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: android.graphics.Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(9).toFloat())
+                    }
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(10) })
+            addView(label("PenaRingan", 21).apply {
                 typeface = Typeface.create("sans-serif", Typeface.BOLD)
                 isAccessibilityHeading = true
             }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -184,20 +201,32 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             isFocusableInTouchMode = true
             addView(LinearLayout(this@MainActivity).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), 0, dp(12), 0)
-                libraryHeading = label("", 19).apply { isAccessibilityHeading = true }
-                addView(libraryHeading, LinearLayout.LayoutParams(0, -2, 1f))
-            })
-            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(8), dp(16), dp(4))
                 closeFolder = control("‹ Perpustakaan") { if (canNavigate()) setFolder(null) }
-                addView(closeFolder)
-                newBook = control("+ Buku") { createBook() }
-                newFolder = control("+ Folder") { createFolder() }
-                imports = control("Impor") { showImportChoices() }
-                addView(newBook)
-                addView(newFolder)
-                addView(imports)
+                closeFolder.setPadding(dp(4), 0, dp(10), 0)
+                addView(closeFolder, LinearLayout.LayoutParams(-2, -2))
+                libraryHeading = label("", 26).apply {
+                    typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                    isAccessibilityHeading = true
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }
+                addView(libraryHeading)
+                librarySummary = label("", 14).apply { setTextColor(MUTED) }
+                addView(librarySummary)
+            })
+            addView(HorizontalScrollView(this@MainActivity).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(LinearLayout(this@MainActivity).apply {
+                    setPadding(dp(12), dp(4), dp(12), dp(8))
+                    newBook = control("+ Buku baru", Ui.Style.FILLED) { createBook() }
+                    imports = control("Impor PDF / slide", Ui.Style.SOFT) { showImportChoices() }
+                    newFolder = control("+ Folder", Ui.Style.SOFT) { createFolder() }
+                    listOf(newBook, imports, newFolder).forEach {
+                        addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4); marginEnd = dp(4) })
+                    }
+                })
             })
             addView(libraryPanel, LinearLayout.LayoutParams(-1, 0, 1f))
         }
@@ -210,8 +239,8 @@ class MainActivity : Activity() {
 
         val toolbar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), 0, dp(10), 0)
-            lasso = control("Pena") {
+            setPadding(dp(8), 0, dp(8), 0)
+            lasso = control("Pena", Ui.Style.SOFT) {
                 if (!idle() || pad.hasPendingInk) return@control
                 choose("Alat tulis", InkTool.entries.map { it.label }.toTypedArray(), pad.tool.ordinal) { index ->
                     pad.tool = InkTool.entries[index]
@@ -220,12 +249,14 @@ class MainActivity : Activity() {
             }
             lasso.contentDescription = "Pilih alat tulis"
             addView(lasso)
-            val tint = control("Warna") {}
-            tint.setTextColor(COLORS[colorIndex])
+            tint = control(COLOR_NAMES[colorIndex]) {}
+            tint.compoundDrawablePadding = dp(8)
+            showPenColor()
+            tint.contentDescription = "Warna pena"
             tint.setOnClickListener {
                 choose("Warna pena", COLOR_NAMES, colorIndex) {
                     colorIndex = it
-                    tint.setTextColor(COLORS[it])
+                    showPenColor()
                     updatePen()
                 }
             }
@@ -243,81 +274,117 @@ class MainActivity : Activity() {
             secondaryTools.add(size)
             undo = control("Urungkan") { if (idle()) pad.undo() }
             addView(undo)
-            clear = control("Kosongkan") { confirmClear() }
+            clear = control("Kosongkan", Ui.Style.DANGER) { confirmClear() }
             addView(clear)
             secondaryTools.add(clear)
         }
+        compactStatus = control("") { if (status.isEnabled) status.performClick() }.apply {
+            textSize = 12f
+            background = rounded(Ui.SURFACE, 12, Ui.OUTLINE)
+        }
+        editorHeader = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(8), 0)
+            shelf = control("‹ Perpustakaan") { leaveEditor() }
+            addView(shelf)
+            documentTitle = label("", 16).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
+            addView(documentTitle, LinearLayout.LayoutParams(0, -2, 1f))
+            export = control("Ekspor", Ui.Style.SOFT) { showExportChoices() }
+            addView(export)
+        }
+        editorPane.addView(editorHeader)
         editorPane.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Ui.SURFACE)
             addView(HorizontalScrollView(this@MainActivity).apply {
                 isHorizontalScrollBarEnabled = false
                 addView(toolbar)
             }, LinearLayout.LayoutParams(0, -2, 1f))
             pageActions = control("⋮") { showPageActions() }.apply {
                 contentDescription = "Menu halaman"
+                textSize = 20f
             }
             fullScreenToggle = control("Layar penuh") { toggleFullScreen() }
             addView(pageActions)
             addView(fullScreenToggle)
         })
-        compactStatus = control("") { if (status.isEnabled) status.performClick() }.apply { textSize = 12f }
-        editorHeader = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), 0, dp(10), 0)
-            shelf = control("Perpustakaan") { leaveEditor() }
-            export = control("Ekspor") { showExportChoices() }
-            addView(shelf)
-            addView(export)
-            documentTitle = label("", 13).apply {
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                setTextColor(MUTED)
-            }
-            addView(documentTitle, LinearLayout.LayoutParams(0, -1, 1f))
-        }
-        editorPane.addView(editorHeader)
+        editorPane.addView(divider(), LinearLayout.LayoutParams(-1, 1))
         editorPane.addView(FrameLayout(this).apply {
             addView(pad, FrameLayout.LayoutParams(-1, -1))
-            addView(compactStatus, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+            addView(compactStatus, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+                setMargins(dp(8), dp(8), dp(8), dp(8))
+            })
             setBackgroundColor(DESK)
         }, LinearLayout.LayoutParams(-1, 0, 1f))
-        editorPane.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER
+        editorPane.addView(divider(), LinearLayout.LayoutParams(-1, 1))
+        // Pages on the left, zoom on the right. Scrolls sideways when the screen is narrow.
+        val pageBar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(8), 0)
             previous = control("‹") { if (pad.ready && pageIndex > 0) pad.goTo(pageIndex - 1) }.apply {
                 contentDescription = "Halaman sebelumnya"
+                textSize = 20f
             }
             next = control("›") {
                 if (pad.ready && pageIndex + 1 < document.pageCount) pad.goTo(pageIndex + 1)
             }.apply {
                 contentDescription = "Halaman berikutnya"
+                textSize = 20f
             }
-            pageNumber = label("", 12).apply {
+            pageNumber = label("", 13).apply {
                 setTextColor(MUTED)
                 gravity = Gravity.CENTER
+                minWidth = dp(96)
             }
             addView(previous)
-            addView(pageNumber, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(pageNumber)
             addView(next)
-            addPage = control("+ Halaman") { appendPage() }
-            addView(addPage)
-        })
-        zoomControls = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            zoomOut = control("−") { pad.changeZoom(0.8f) }.apply { contentDescription = "Perkecil halaman" }
-            zoomIn = control("+") { pad.changeZoom(1.25f) }.apply { contentDescription = "Perbesar halaman" }
-            fit = control("Pas Halaman") { pad.fitPage() }
-            zoomLevel = label("", 12).apply {
-                gravity = Gravity.CENTER
-                setTextColor(MUTED)
-                minWidth = dp(48)
+            addPage = control("+ Halaman", Ui.Style.SOFT) { showAddPage() }.apply {
+                contentDescription = "Tambah halaman kosong"
             }
-            addView(zoomOut)
-            addView(zoomLevel)
-            addView(zoomIn)
-            addView(fit)
+            removePage = control("Hapus halaman", Ui.Style.DANGER) { confirmDeletePage() }.apply {
+                contentDescription = "Hapus halaman ini"
+            }
+            addView(addPage, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            addView(removePage, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+            // Full screen keeps them in the ⋮ menu, so the bar stays small.
+            secondaryTools.add(addPage)
+            secondaryTools.add(removePage)
+            addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 0, 1f))
+            zoomControls = LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                zoomOut = control("−") { pad.changeZoom(0.8f) }.apply {
+                    contentDescription = "Perkecil halaman"
+                    textSize = 18f
+                }
+                zoomIn = control("+") { pad.changeZoom(1.25f) }.apply {
+                    contentDescription = "Perbesar halaman"
+                    textSize = 18f
+                }
+                fit = control("Pas Halaman") { pad.fitPage() }
+                zoomLevel = label("", 13).apply {
+                    gravity = Gravity.CENTER
+                    setTextColor(MUTED)
+                    minWidth = dp(48)
+                }
+                addView(zoomOut)
+                addView(zoomLevel)
+                addView(zoomIn)
+                addView(fit)
+            }
+            addView(zoomControls)
         }
-        editorPane.addView(zoomControls)
+        editorPane.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            setBackgroundColor(Ui.SURFACE)
+            addView(pageBar)
+        })
         setContentView(root)
         if (Build.VERSION.SDK_INT < 35) {
             @Suppress("DEPRECATION")
@@ -599,7 +666,15 @@ class MainActivity : Activity() {
         library = value
         val current = value.folders.firstOrNull { it.id == folderId }
         folderId = current?.id
-        libraryHeading.text = current?.let { "Folder: ${it.title}" } ?: "Perpustakaan"
+        libraryHeading.text = current?.title ?: "Perpustakaan"
+        val shown = value.documents.filter { it.folderId == current?.id }
+        librarySummary.text = when {
+            current != null -> "Folder · ${shown.size} catatan"
+            else -> listOfNotNull(
+                value.folders.size.takeIf { it > 0 }?.let { "$it folder" },
+                "${shown.size} catatan",
+            ).joinToString(" · ")
+        }
         closeFolder.visibility = if (current == null) View.GONE else View.VISIBLE
         libraryPanel.display(value, folderId)
     }
@@ -608,18 +683,41 @@ class MainActivity : Activity() {
         work("Memuat perpustakaan…", store::library, done = ::renderLibrary)
     }
 
-    private fun appendPage() {
-        if (!canNavigate() || document.fileName != null || document.pageCount >= DocumentFiles.MAX_PAGES) return
+    private fun showAddPage() {
+        if (!canNavigate() || !pageLoaded) return
+        if (document.pageCount >= DocumentFiles.MAX_PAGES) {
+            message("Maksimal ${DocumentFiles.MAX_PAGES} halaman per dokumen.")
+            return
+        }
+        val page = pageIndex
+        val places = arrayOf(
+            "Sesudah halaman ${page + 1}" to page + 1,
+            "Sebelum halaman ${page + 1}" to page,
+            "Di akhir (halaman ${document.pageCount + 1})" to document.pageCount,
+        )
+        AlertDialog.Builder(this).setTitle("Tambah halaman kosong")
+            .setItems(places.map { it.first }.toTypedArray()) { _, choice -> insertPage(places[choice].second) }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    /** Adds a blank page at [index]. On an imported document it takes the size of the page in view. */
+    private fun insertPage(index: Int) {
+        if (!canNavigate() || !pageLoaded || document.pageCount >= DocumentFiles.MAX_PAGES) return
         val original = document
-        work("Menambah halaman…", { store.appendPage(original) }) { updated ->
+        val size = if (original.fileName == null) PageSize() else pad.pageSize(pageIndex)
+        work("Menambah halaman…", { store.insertPage(original, index, size) }) { updated ->
             document = updated
-            pad.addPage(PageSize())
+            pad.insertPage(index, size)
+            pageIndex = pad.currentPage
+            message("Halaman ${index + 1} ditambahkan.")
         }
     }
 
     private fun showPageActions() {
         if (!canNavigate() || !pageLoaded) return
         val entries = ArrayList<Pair<String, () -> Unit>>()
+        if (document.pageCount < DocumentFiles.MAX_PAGES) entries.add("Tambah halaman kosong" to ::showAddPage)
         if (document.pageCount > 1) entries.add("Hapus halaman ini" to ::confirmDeletePage)
         if (fullScreenVisible) {
             entries.add("Zoom" to {
@@ -635,10 +733,6 @@ class MainActivity : Activity() {
             entries.add("Ekspor" to ::showExportChoices)
             entries.add("Perpustakaan" to ::leaveEditor)
         }
-        if (entries.isEmpty()) {
-            message("Satu halaman harus tetap ada.")
-            return
-        }
         AlertDialog.Builder(this).setTitle("Halaman ${pageIndex + 1}/${document.pageCount}")
             .setItems(entries.map { it.first }.toTypedArray()) { _, index -> entries[index].second() }
             .setNegativeButton("Batal", null)
@@ -646,19 +740,23 @@ class MainActivity : Activity() {
     }
 
     private fun confirmDeletePage() {
-        if (!canNavigate() || document.pageCount <= 1) return
+        if (!canNavigate() || !pageLoaded) return
+        if (document.pageCount <= 1) {
+            message("Satu halaman harus tetap ada.")
+            return
+        }
         val current = document
         val index = pageIndex
-        confirmDelete("Hapus halaman ${index + 1}?", "Halaman ini dan semua coretannya akan dihapus.") {
-            val viewWidth = previewWidth
-            work("Menghapus halaman…", {
-                val neighbor = if (index < current.pageCount - 1) index + 1 else index - 1
-                val marks = store.load(PageKey(current.id, neighbor))
-                val background = documents.preview(current, neighbor, viewWidth).background
-                val sizes = documents.pageSizes(current).filterIndexed { page, _ -> page != index }
-                val updated = store.deletePage(current, index)
-                LoadedDocument(updated, sizes, updated.lastPage, marks, background)
-            }, done = ::installDocument)
+        val detail = if (current.fileName == null) "Halaman ini dan semua coretannya akan dihapus."
+        else "Halaman ini dan coretannya dihapus dari salinan PenaRingan. File asli tidak berubah."
+        confirmDelete("Hapus halaman ${index + 1}?", detail) {
+            // The dialog may outlive a change to the open document.
+            if (document != current) return@confirmDelete
+            work("Menghapus halaman…", { store.deletePage(current, index) }) { updated ->
+                document = updated
+                pad.removePage(index)
+                pageIndex = pad.currentPage
+            }
         }
     }
 
@@ -916,7 +1014,7 @@ class MainActivity : Activity() {
         }
         status.isEnabled = cancelTransfer?.get() == false ||
             (idle() && (loadFailed || (saveFailed && pendingSaves == 0)))
-        status.setTextColor(if (loadFailed || saveFailed) 0xffa1312b.toInt() else MUTED)
+        status.setTextColor(if (loadFailed || saveFailed) Ui.DANGER else MUTED)
         refreshCompactStatus()
         enabled(undo, pad.ready && pad.canUndo)
         enabled(clear, pad.ready && pad.hasMarks)
@@ -931,8 +1029,8 @@ class MainActivity : Activity() {
         enabled(pageActions, canSwitch && pageLoaded)
         enabled(previous, pad.ready && pageIndex > 0)
         enabled(next, pad.ready && pageIndex + 1 < document.pageCount)
-        addPage.visibility = if (document.fileName == null) View.VISIBLE else View.GONE
         enabled(addPage, canSwitch && pageLoaded && document.pageCount < DocumentFiles.MAX_PAGES)
+        enabled(removePage, canSwitch && pageLoaded && document.pageCount > 1)
         documentTitle.text = document.title
         lasso.text = pad.tool.label
         val pageText = when (pad.tool) {
@@ -995,28 +1093,16 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun label(text: String, size: Int) = TextView(this).apply {
-        this.text = text
-        textSize = size.toFloat()
-        setTextColor(INK)
-    }
+    private fun label(value: String, size: Int) = text(value, size.toFloat())
 
-    private fun control(text: String, action: () -> Unit) = label(text, 14).apply {
-        gravity = Gravity.CENTER
-        minHeight = dp(48)
-        minWidth = dp(48)
-        setPadding(dp(10), 0, dp(10), 0)
-        setTextColor(ACCENT)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        background = GradientDrawable().apply {
-            cornerRadius = dp(10).toFloat()
-            setColor(SHELL)
-        }
-        foreground = android.graphics.drawable.RippleDrawable(
-            android.content.res.ColorStateList.valueOf(0x213a604f), null, null,
-        )
-        setOnClickListener { action() }
-        isFocusable = true
+    private fun control(value: String, style: Ui.Style = Ui.Style.PLAIN, action: () -> Unit) =
+        button(value, style, action)
+
+    /** Shows the pen colour as a dot beside its name. */
+    private fun showPenColor() {
+        val dot = rounded(COLORS[colorIndex], 8, Ui.OUTLINE).apply { setSize(dp(16), dp(16)) }
+        tint.setCompoundDrawablesRelativeWithIntrinsicBounds(dot, null, null, null)
+        tint.text = COLOR_NAMES[colorIndex]
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
@@ -1030,11 +1116,10 @@ class MainActivity : Activity() {
             "application/vnd.ms-powerpoint",
             "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         )
-        private val SHELL = 0xfffcfaf5.toInt()
-        private val DESK = 0xffe4e9df.toInt()
-        private val INK = 0xff202322.toInt()
-        private val ACCENT = 0xff284d3e.toInt()
-        private val MUTED = 0xff526459.toInt()
+        private val SHELL = Ui.BACKGROUND
+        private val DESK = Ui.DESK
+        private val INK = Ui.INK
+        private val MUTED = Ui.MUTED
         private val COLORS = intArrayOf(
             INK, 0xff21579a.toInt(), 0xffa52e36.toInt(), 0xff287146.toInt(),
             0xff6c4193.toInt(), 0xff545c64.toInt(),

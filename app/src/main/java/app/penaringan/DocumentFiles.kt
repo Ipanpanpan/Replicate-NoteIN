@@ -123,10 +123,11 @@ internal class DocumentFiles(private val context: Context, private val store: Sc
     /** Sizes of the pages shown in the editor, in order. */
     fun pageSizes(document: DocumentRef): List<PageSize> {
         val name = document.fileName ?: return List(document.pageCount) { PageSize() }
-        val visible = store.visibleSourcePages(document)
-        val sizes = savedSizes(name)?.takeIf { visible.last() < it.size }
+        val layout = store.pageLayout(document)
+        val needed = layout.maxOf { it.sourceIndex ?: -1 }
+        val sizes = if (needed < 0) emptyList() else savedSizes(name)?.takeIf { needed < it.size }
             ?: measure(File(library, name)).also { saveSizes(name, it) }
-        return visible.map(sizes::get)
+        return layout.map { page -> page.sourceIndex?.let(sizes::get) ?: page.blankSize }
     }
 
     private fun measure(file: File, beforePage: () -> Unit = {}): List<PageSize> = open(file).use { renderer ->
@@ -159,8 +160,10 @@ internal class DocumentFiles(private val context: Context, private val store: Sc
     /** Renders a page for a view of the given pixel width, within a fixed memory budget per page. */
     fun preview(document: DocumentRef, index: Int, viewWidth: Int = 1600): PagePreview {
         val name = document.fileName ?: return PagePreview(PageSize(), null)
+        val layout = store.pageLayout(document)[index]
+        val source = layout.sourceIndex ?: return PagePreview(layout.blankSize, null)
         return open(File(library, name)).use { renderer ->
-            renderer.openPage(store.visibleSourcePages(document)[index]).use { page ->
+            renderer.openPage(source).use { page ->
                 val size = page.size()
                 val scale = minOf(
                     viewWidth.coerceAtLeast(1).toDouble() / size.width,
@@ -197,12 +200,12 @@ internal class DocumentFiles(private val context: Context, private val store: Sc
         try {
             checkCancellation()
             val pdf = document.fileName?.let { open(File(library, it)) }
-            val sourcePages = store.visibleSourcePages(document)
+            val layout = store.pageLayout(document)
             pdf.use { source ->
                 val painter = ExportPainter()
                 temp.outputStream().buffered().use { out ->
                     if (format == ExportFormat.PNG) {
-                        drawPage(document, activePage, source, sourcePages[activePage], painter, maxPixels = 2400) { _, image ->
+                        drawPage(document, activePage, source, layout[activePage], painter, maxPixels = 2400) { _, image ->
                             check(image.compress(Bitmap.CompressFormat.PNG, 100, out))
                         }
                     } else {
@@ -210,7 +213,7 @@ internal class DocumentFiles(private val context: Context, private val store: Sc
                         for (index in 0 until document.pageCount) {
                             checkCancellation()
                             progress(index + 1, document.pageCount)
-                            drawPage(document, index, source, sourcePages[index], painter, maxPixels = 1800) { size, image ->
+                            drawPage(document, index, source, layout[index], painter, maxPixels = 1800) { size, image ->
                                 writer.page(size.width, size.height, image.width, image.height) { jpeg ->
                                     check(image.compress(Bitmap.CompressFormat.JPEG, 95, jpeg))
                                 }
@@ -245,13 +248,14 @@ internal class DocumentFiles(private val context: Context, private val store: Sc
         document: DocumentRef,
         index: Int,
         source: PdfRenderer?,
-        sourceIndex: Int,
+        layout: LayoutPage,
         painter: ExportPainter,
         maxPixels: Int,
         useBitmap: (PageSize, Bitmap) -> Unit,
     ) {
-        source?.openPage(sourceIndex).use { page ->
-            val size = page?.size() ?: PageSize()
+        // Blank pages, in books or added to an imported document, are drawn as lined paper.
+        layout.sourceIndex?.let { source?.openPage(it) }.use { page ->
+            val size = page?.size() ?: layout.blankSize
             val marks = store.load(PageKey(document.id, index))
             val bitmap = makeBitmap(size, maxPixels) {
                 page?.renderTo(it, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)

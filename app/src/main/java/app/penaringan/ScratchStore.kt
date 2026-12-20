@@ -26,6 +26,9 @@ internal data class DocumentRef(
     }
 }
 
+/** One page of an imported document: a page of its PDF, or a blank page added in the app. */
+internal data class LayoutPage(val sourceIndex: Int?, val blankSize: PageSize = PageSize())
+
 internal data class NoteFolder(val id: Long, val title: String)
 internal data class NotebookLibrary(val documents: List<DocumentRef>, val folders: List<NoteFolder>)
 
@@ -42,7 +45,7 @@ internal fun penBrush(color: Int, size: Float, pressure: Boolean): Brush =
     )
 
 internal class ScratchStore(context: Context, name: String = "scratch-v1.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 4) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 5) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
@@ -51,15 +54,21 @@ internal class ScratchStore(context: Context, name: String = "scratch-v1.db") :
     override fun onCreate(db: SQLiteDatabase) {
         createMarks(db)
         createLibrary(db)
-        createHiddenPages(db)
+        createPageLayout(db)
     }
 
-    private fun createHiddenPages(db: SQLiteDatabase) {
+    /**
+     * The pages of each imported document, in editor order. A row without a source index is a blank
+     * page added in the app, with its own size. Books have no rows: all their pages are blank.
+     */
+    private fun createPageLayout(db: SQLiteDatabase) {
         db.execSQL(
-            """CREATE TABLE hidden_source_pages (
+            """CREATE TABLE document_pages (
                  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-                 source_index INTEGER NOT NULL CHECK(source_index >= 0),
-                 PRIMARY KEY(document_id, source_index)
+                 position INTEGER NOT NULL,
+                 source_index INTEGER CHECK(source_index >= 0),
+                 width INTEGER NOT NULL DEFAULT 595, height INTEGER NOT NULL DEFAULT 842,
+                 PRIMARY KEY(document_id, position)
                )""",
         )
     }
@@ -88,7 +97,7 @@ internal class ScratchStore(context: Context, name: String = "scratch-v1.db") :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..3 && newVersion == 4)
+        check(oldVersion in 1..4 && newVersion == 5)
         if (oldVersion == 1) {
             db.execSQL("ALTER TABLE marks RENAME TO marks_v1")
             createMarks(db)
@@ -109,7 +118,25 @@ internal class ScratchStore(context: Context, name: String = "scratch-v1.db") :
             )
             db.execSQL("DROP TABLE documents_v2")
         }
-        createHiddenPages(db)
+        createPageLayout(db)
+        // Version 4 hid deleted PDF pages instead of listing the pages that remain.
+        val hidden = HashMap<Long, MutableSet<Int>>()
+        if (oldVersion == 4) {
+            db.rawQuery("SELECT document_id, source_index FROM hidden_source_pages", null).use { cursor ->
+                while (cursor.moveToNext()) hidden.getOrPut(cursor.getLong(0)) { HashSet() }.add(cursor.getInt(1))
+            }
+            db.execSQL("DROP TABLE hidden_source_pages")
+        }
+        db.rawQuery("SELECT id, page_count FROM documents WHERE file_name IS NOT NULL", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(0)
+                val count = cursor.getInt(1)
+                val skip = hidden[id].orEmpty()
+                val visible = (0 until count + skip.size).filterNot(skip::contains)
+                check(visible.size == count)
+                visible.forEachIndexed { position, source -> insertLayout(db, id, position, LayoutPage(source)) }
+            }
+        }
     }
 
     fun documents(): List<DocumentRef> = readableDatabase.rawQuery(
@@ -135,12 +162,16 @@ internal class ScratchStore(context: Context, name: String = "scratch-v1.db") :
     }
 
     fun addDocument(title: String, fileName: String?, pageCount: Int, folderId: Long? = null): DocumentRef {
-        val id = writableDatabase.insertOrThrow("documents", null, ContentValues().apply {
-            put("title", title)
-            put("file_name", fileName)
-            put("page_count", pageCount)
-            put("folder_id", folderId)
-        })
+        var id = 0L
+        transaction { db ->
+            id = db.insertOrThrow("documents", null, ContentValues().apply {
+                put("title", title)
+                put("file_name", fileName)
+                put("page_count", pageCount)
+                put("folder_id", folderId)
+            })
+            if (fileName != null) repeat(pageCount) { insertLayout(db, id, it, LayoutPage(it)) }
+        }
         return DocumentRef(id, title, fileName, pageCount, folderId)
     }
 
@@ -168,63 +199,86 @@ internal class ScratchStore(context: Context, name: String = "scratch-v1.db") :
         updateDocument(id, ContentValues().apply { put("last_page", page) })
     }
 
-    fun appendPage(document: DocumentRef): DocumentRef {
-        check(document.fileName == null && document.pageCount < DocumentFiles.MAX_PAGES)
-        val updated = document.copy(pageCount = document.pageCount + 1)
-        val count = writableDatabase.update(
-            "documents", ContentValues().apply { put("page_count", updated.pageCount) },
-            "id = ? AND file_name IS NULL AND page_count = ?", document.id.arg() + document.pageCount.toString(),
-        )
-        check(count == 1)
-        return updated
+    /** What each editor position shows. Book pages are always blank. */
+    fun pageLayout(document: DocumentRef): List<LayoutPage> {
+        if (document.fileName == null) return List(document.pageCount) { LayoutPage(null) }
+        return readableDatabase.rawQuery(
+            "SELECT source_index, width, height FROM document_pages WHERE document_id = ? ORDER BY position",
+            document.id.arg(),
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(LayoutPage(
+                        if (cursor.isNull(0)) null else cursor.getInt(0),
+                        PageSize(cursor.getInt(1), cursor.getInt(2)),
+                    ))
+                }
+            }
+        }.also { check(it.size == document.pageCount) }
     }
 
-    /** Resolves positions in the editor to the unchanged PDF file. */
-    fun visibleSourcePages(document: DocumentRef): List<Int> =
-        visibleSourcePages(readableDatabase, document)
-
-    private fun visibleSourcePages(db: SQLiteDatabase, document: DocumentRef): List<Int> {
-        if (document.fileName == null) return (0 until document.pageCount).toList()
-        val hidden = db.rawQuery(
-            "SELECT source_index FROM hidden_source_pages WHERE document_id = ?", document.id.arg(),
-        ).use { cursor ->
-            buildSet { while (cursor.moveToNext()) add(cursor.getInt(0)) }
+    /** Adds a blank page that becomes page [index]. Later pages move down with their ink. */
+    fun insertPage(document: DocumentRef, index: Int, size: PageSize = PageSize()): DocumentRef {
+        require(index in 0..document.pageCount && document.pageCount < DocumentFiles.MAX_PAGES)
+        val updated = document.copy(pageCount = document.pageCount + 1, lastPage = index)
+        transaction { db ->
+            changePageCount(db, document, updated)
+            shift(db, "marks", "page_index", document.id, from = index, by = 1)
+            if (document.fileName != null) {
+                shift(db, "document_pages", "position", document.id, from = index, by = 1)
+                insertLayout(db, document.id, index, LayoutPage(null, size))
+            }
         }
-        // Hidden pages are kept in the original PDF but never appear in navigation or export.
-        return (0 until document.pageCount + hidden.size).filterNot(hidden::contains).also {
-            check(it.size == document.pageCount)
-        }
+        return updated
     }
 
     fun deletePage(document: DocumentRef, index: Int): DocumentRef {
         require(document.pageCount > 1 && index in 0 until document.pageCount)
         val updated = document.copy(pageCount = document.pageCount - 1, lastPage = minOf(index, document.pageCount - 2))
         transaction { db ->
-            val count = db.update("documents", ContentValues().apply {
-                put("page_count", updated.pageCount)
-                put("last_page", updated.lastPage)
-            }, "id = ? AND page_count = ?", document.id.arg() + document.pageCount.toString())
-            check(count == 1)
-
+            changePageCount(db, document, updated)
+            // The page stays in the imported PDF file, but is no longer listed.
             if (document.fileName != null) {
-                val sourceIndex = visibleSourcePages(db, document)[index]
-                db.insertOrThrow("hidden_source_pages", null, ContentValues().apply {
-                    put("document_id", document.id)
-                    put("source_index", sourceIndex)
-                })
+                val removed = db.delete(
+                    "document_pages", "document_id = ? AND position = ?", PageKey(document.id, index).arguments(),
+                )
+                check(removed == 1)
+                shift(db, "document_pages", "position", document.id, from = index + 1, by = -1)
             }
             db.delete("marks", PAGE_CLAUSE, PageKey(document.id, index).arguments())
-            // Shift in two steps to avoid transient composite-key collisions with adjacent pages.
-            db.execSQL(
-                "UPDATE marks SET page_index = -page_index - 1 WHERE document_id = ? AND page_index > ?",
-                arrayOf(document.id, index),
-            )
-            db.execSQL(
-                "UPDATE marks SET page_index = -page_index - 2 WHERE document_id = ? AND page_index < 0",
-                arrayOf(document.id),
-            )
+            shift(db, "marks", "page_index", document.id, from = index + 1, by = -1)
         }
         return updated
+    }
+
+    private fun changePageCount(db: SQLiteDatabase, old: DocumentRef, new: DocumentRef) {
+        val count = db.update("documents", ContentValues().apply {
+            put("page_count", new.pageCount)
+            put("last_page", new.lastPage)
+        }, "id = ? AND page_count = ?", old.id.arg() + old.pageCount.toString())
+        check(count == 1)
+    }
+
+    /**
+     * Moves the rows at or after [from] by [by]. They pass through negative values first, so two rows
+     * never share a key while the update runs.
+     */
+    private fun shift(db: SQLiteDatabase, table: String, column: String, documentId: Long, from: Int, by: Int) {
+        db.execSQL(
+            "UPDATE $table SET $column = -($column + ?) - 1 WHERE document_id = ? AND $column >= ?",
+            arrayOf<Any>(by, documentId, from),
+        )
+        db.execSQL("UPDATE $table SET $column = -$column - 1 WHERE document_id = ? AND $column < 0", arrayOf(documentId))
+    }
+
+    private fun insertLayout(db: SQLiteDatabase, documentId: Long, position: Int, page: LayoutPage) {
+        db.insertOrThrow("document_pages", null, ContentValues().apply {
+            put("document_id", documentId)
+            put("position", position)
+            put("source_index", page.sourceIndex)
+            put("width", page.blankSize.width)
+            put("height", page.blankSize.height)
+        })
     }
 
     fun deleteDocument(id: Long) = transaction { db ->

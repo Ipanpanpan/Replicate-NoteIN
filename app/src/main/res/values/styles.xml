@@ -3,8 +3,11 @@
     <string name="app_name">PenaRingan</string>
     <style name="Theme.PenaRingan" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#3A604F</item>
-        <item name="android:windowBackground">#FCFAF5</item>
+        <item name="android:colorAccent">#2F6B52</item>
+        <item name="android:colorPrimary">#2F6B52</item>
+        <item name="android:windowBackground">#F5F3EC</item>
+        <item name="android:statusBarColor">#F5F3EC</item>
+        <item name="android:navigationBarColor">#F5F3EC</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>

@@ -50,6 +50,79 @@ class DocumentsTest {
     }
 
     @Test
+    fun insertingBookPagesMovesLaterInkDown() {
+        val name = "insert-book-${UUID.randomUUID()}.db"
+        try {
+            ScratchStore(context, name).use { store ->
+                val initial = store.addDocument("Tiga halaman", null, 3)
+                for (index in 0 until 3) {
+                    store.apply(PageKey(initial.id, index), MarkEdit(add = listOf(mark().copy(offsetY = index * 10f))))
+                }
+                val middle = store.insertPage(initial, 1)
+                assertEquals(4, middle.pageCount)
+                assertEquals(1, middle.lastPage)
+                assertTrue(store.load(PageKey(initial.id, 1)).isEmpty())
+                assertEquals(listOf(10f, 20f), (2..3).map { store.load(PageKey(initial.id, it)).single().offsetY })
+                val first = store.insertPage(middle, 0)
+                val last = store.insertPage(first, first.pageCount)
+                assertEquals(6, last.pageCount)
+                assertEquals(
+                    listOf(null, 0f, null, 10f, 20f, null),
+                    (0 until 6).map { store.load(PageKey(initial.id, it)).singleOrNull()?.offsetY },
+                )
+                assertTrue(runCatching { store.insertPage(last, 8) }.isFailure)
+                assertEquals(List(6) { LayoutPage(null) }, store.pageLayout(last))
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun upgradeV4ListsTheRemainingPagesOfImportedDocuments() {
+        val name = "layout-${UUID.randomUUID()}.db"
+        val dbFile = context.getDatabasePath(name)
+        dbFile.parentFile?.mkdirs()
+        try {
+            SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { db ->
+                db.execSQL(
+                    """CREATE TABLE marks (document_id INTEGER NOT NULL, page_index INTEGER NOT NULL, id INTEGER NOT NULL,
+                       argb INTEGER NOT NULL, width REAL NOT NULL, pressure INTEGER NOT NULL, samples BLOB NOT NULL,
+                       offset_x REAL NOT NULL DEFAULT 0, offset_y REAL NOT NULL DEFAULT 0,
+                       PRIMARY KEY (document_id, page_index, id))""",
+                )
+                db.execSQL("CREATE TABLE folders (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)")
+                db.execSQL(
+                    """CREATE TABLE documents (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
+                       file_name TEXT UNIQUE, page_count INTEGER NOT NULL, last_page INTEGER NOT NULL DEFAULT 0,
+                       folder_id INTEGER REFERENCES folders(id))""",
+                )
+                db.execSQL(
+                    """CREATE TABLE hidden_source_pages (
+                       document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                       source_index INTEGER NOT NULL CHECK(source_index >= 0), PRIMARY KEY(document_id, source_index))""",
+                )
+                db.execSQL("INSERT INTO documents(id, title, page_count) VALUES (0, 'Catatan', 2)")
+                db.execSQL("INSERT INTO documents(id, title, file_name, page_count) VALUES (3, 'Utuh', 'a.pdf', 2)")
+                db.execSQL("INSERT INTO documents(id, title, file_name, page_count) VALUES (4, 'Dipotong', 'b.pdf', 3)")
+                db.execSQL("INSERT INTO hidden_source_pages VALUES (4, 0), (4, 3)")
+                db.version = 4
+            }
+            ScratchStore(context, name).use { store ->
+                val docs = store.documents().associateBy { it.id }
+                assertEquals(List(2) { LayoutPage(null) }, store.pageLayout(docs.getValue(0)))
+                assertEquals(listOf(0, 1), store.pageLayout(docs.getValue(3)).map { it.sourceIndex })
+                assertEquals(listOf(1, 2, 4), store.pageLayout(docs.getValue(4)).map { it.sourceIndex })
+                store.deleteDocument(4)
+                val added = store.addDocument("Baru", "c.pdf", 2)
+                assertEquals(listOf(0, 1), store.pageLayout(added).map { it.sourceIndex })
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
     fun upgradeV2KeepsDocumentIdsAndSupportsFoldersAndSeparateBookPages() {
         val name = "library-${UUID.randomUUID()}.db"
         val dbFile = context.getDatabasePath(name)
@@ -86,7 +159,7 @@ class DocumentsTest {
                 id = book.id
                 assertTrue(id > old.id)
                 assertTrue(!store.deleteEmptyFolder(folder))
-                val grown = store.appendPage(book)
+                val grown = store.insertPage(book, book.pageCount)
                 assertEquals(2, grown.pageCount)
                 val key = PageKey(grown.id, 1)
                 val moved = ink.copy(offsetX = 24f, offsetY = 56f)
@@ -179,7 +252,7 @@ class DocumentsTest {
                 store.apply(PageKey(original.id, 2), MarkEdit(add = listOf(mark().copy(offsetX = 35f))))
                 val document = store.deletePage(original, 1)
                 assertEquals(2, document.pageCount)
-                assertEquals(listOf(0, 2), store.visibleSourcePages(document))
+                assertEquals(listOf(0, 2), store.pageLayout(document).map { it.sourceIndex })
                 val sizes = listOf(PageSize(400, 300), PageSize(300, 500))
                 assertEquals(sizes, documents.pageSizes(document))
                 // Documents imported by older versions have no stored sizes, and a damaged file must not matter.
@@ -213,6 +286,28 @@ class DocumentsTest {
                     assertEquals(2, pdf.pageCount)
                     pdf.openPage(1).use { assertEquals(500, it.height) }
                 }
+
+                // A blank page between the two keeps the size it was given, and later ink moves with its page.
+                val grown = store.insertPage(document, 1, PageSize(400, 300))
+                assertEquals(3, grown.pageCount)
+                assertEquals(1, grown.lastPage)
+                assertEquals(listOf(0, null, 2), store.pageLayout(grown).map { it.sourceIndex })
+                assertEquals(listOf(PageSize(400, 300), PageSize(400, 300), PageSize(300, 500)), documents.pageSizes(grown))
+                assertEquals(null, documents.preview(grown, 1).background)
+                assertTrue(store.load(PageKey(grown.id, 1)).isEmpty())
+                assertEquals(35f, store.load(PageKey(grown.id, 2)).single().offsetX, 0f)
+                store.apply(PageKey(grown.id, 1), MarkEdit(add = listOf(mark().copy(offsetY = 70f))))
+                documents.export(grown, 1, ExportFormat.PDF, Uri.fromFile(output))
+                PdfRenderer(ParcelFileDescriptor.open(output, ParcelFileDescriptor.MODE_READ_ONLY)).use { pdf ->
+                    assertEquals(3, pdf.pageCount)
+                    pdf.openPage(1).use { assertEquals(300, it.height) }
+                    pdf.openPage(2).use { assertEquals(500, it.height) }
+                }
+                // Removing the original pages leaves only the added one, without opening the PDF.
+                val onlyBlank = store.deletePage(store.deletePage(grown, 2), 0)
+                assertEquals(listOf<Int?>(null), store.pageLayout(onlyBlank).map { it.sourceIndex })
+                assertEquals(listOf(PageSize(400, 300)), documents.pageSizes(onlyBlank))
+                assertEquals(70f, store.load(PageKey(onlyBlank.id, 0)).single().offsetY, 0f)
 
                 val docx = File(folder, "word.docx")
                 zip(docx, "word/document.xml" to """
