@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 if (!$Unsigned) { $Unsigned = Join-Path $project 'app/build/outputs/apk/release/app-release-unsigned.apk' }
-if (!$Output) { $Output = Join-Path $project 'dist/PenaRingan-1.4.0.apk' }
+if (!$Output) { $Output = Join-Path $project 'dist/PenaRingan-1.5.0.apk' }
 if (!(Test-Path -LiteralPath $Unsigned -PathType Leaf)) { throw 'Build APK release sebelum menandatangani.' }
 if (!$env:JAVA_HOME) { throw 'Atur JAVA_HOME ke JDK lokal.' }
 

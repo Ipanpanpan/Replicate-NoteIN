@@ -27,7 +27,7 @@ import androidx.ink.strokes.Stroke
 import kotlin.math.hypot
 
 internal enum class InkTool(val label: String) {
-    PEN("Pena"), LINE("Garis"), DELETE("Lasso Hapus"), MOVE("Lasso Pilih"),
+    PEN("Pena"), LINE("Garis"), ERASE("Penghapus"), DELETE("Lasso Hapus"), MOVE("Lasso Pilih"),
 }
 
 /** A vertical stack of pages. Ink and backgrounds are held only for the pages near the viewport. */
@@ -70,6 +70,12 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
     private var line: ActiveLine? = null
     private var lassoPointer: Int? = null
 
+    /** The pen while it erases, with the strokes it has taken off its page so far. */
+    private class ActiveEraser(val pointerId: Int, val page: Int, var last: InkPoint) {
+        val removed = ArrayList<InkMark>()
+    }
+    private var eraser: ActiveEraser? = null
+
     /** The page under the current line or lasso gesture. */
     private var activePage = 0
     private var selected = emptyList<InkMark>()
@@ -102,6 +108,9 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
     private var penColor = 0xff202322.toInt()
     private var penSize = 2.1f
 
+    /** How far the eraser reaches around the pen tip, in dp on screen, at any zoom. */
+    var eraserRadiusDp = 8f
+
     var ready = false
     var tool = InkTool.PEN
         set(value) {
@@ -125,7 +134,8 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
     val zoom get() = viewport.zoom
     val canZoomOut get() = viewport.canZoomOut
     val canZoomIn get() = viewport.canZoomIn
-    val hasPendingInk get() = pen != null || completed.isNotEmpty() || line != null || lassoPointer != null
+    val hasPendingInk get() =
+        pen != null || completed.isNotEmpty() || line != null || lassoPointer != null || eraser != null
 
     init {
         contentDescription = "Halaman catatan. Gunakan pena untuk menulis."
@@ -401,6 +411,7 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
         pen = null
         resetLine()
         resetLasso()
+        cancelEraser()
         endNavigation()
     }
 
@@ -453,21 +464,120 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
             endNavigation()
         }
         if ((event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) &&
-            event.getToolType(event.actionIndex) == MotionEvent.TOOL_TYPE_STYLUS
+            event.isPen(event.actionIndex)
         ) {
             penInTouchStream = true
             endNavigation()
         }
-        if ((0 until event.pointerCount).any { event.getToolType(it) == MotionEvent.TOOL_TYPE_STYLUS }) {
+        if ((0 until event.pointerCount).any { event.isPen(it) }) {
             lastPenTime = event.eventTime
         }
         if (!penInTouchStream && !hasPendingInk) trackNavigation(event)
         trackTwoFingerTap(event)
+        // The eraser end of a pen, or the pen with its side button held, erases whatever the tool is.
+        if (eraser != null || startsErasing(event)) return trackEraser(event)
         return when (tool) {
             InkTool.PEN -> trackPen(event)
             InkTool.LINE -> trackLine(event)
+            InkTool.ERASE -> trackEraser(event)
             InkTool.DELETE, InkTool.MOVE -> trackLasso(event)
         }
+    }
+
+    private fun MotionEvent.isPen(index: Int) = getToolType(index).let {
+        it == MotionEvent.TOOL_TYPE_STYLUS || it == MotionEvent.TOOL_TYPE_ERASER
+    }
+
+    /** A pen landing as an eraser while no other pen gesture is under way. */
+    private fun startsErasing(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_POINTER_DOWN) return false
+        if (pen != null || line != null || lassoPointer != null) return false
+        val index = event.actionIndex
+        return event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER ||
+            (event.getToolType(index) == MotionEvent.TOOL_TYPE_STYLUS &&
+                event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0)
+    }
+
+    /**
+     * Removes every whole stroke the pen tip passes over. Strokes disappear as they are touched, and
+     * the gesture becomes one undo step when the pen lifts. A cancelled gesture puts them back.
+     */
+    private fun trackEraser(event: MotionEvent): Boolean {
+        val index = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (eraser == null && completed.isEmpty() && event.isPen(index) &&
+                    activatePage(event.getX(index), event.getY(index))
+                ) {
+                    clearSelection()
+                    requestUnbufferedDispatch(event)
+                    val point = pagePoint(event.getX(index), event.getY(index))
+                    eraser = ActiveEraser(event.getPointerId(index), activePage, point)
+                    eraseTo(point)
+                }
+            }
+            MotionEvent.ACTION_MOVE -> eraser?.let {
+                val pointer = event.findPointerIndex(it.pointerId)
+                if (pointer >= 0) {
+                    for (h in 0 until event.historySize) {
+                        eraseTo(pagePoint(event.getHistoricalX(pointer, h), event.getHistoricalY(pointer, h)))
+                    }
+                    eraseTo(pagePoint(event.getX(pointer), event.getY(pointer)))
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> eraser?.let {
+                if (event.getPointerId(index) == it.pointerId) {
+                    if (event.wasCanceled()) cancelEraser()
+                    else {
+                        eraseTo(pagePoint(event.getX(index), event.getY(index)))
+                        finishEraser()
+                    }
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> cancelEraser()
+        }
+        return true
+    }
+
+    private fun eraserRadius(page: Int) = eraserRadiusDp * resources.displayMetrics.density / viewport.scale(page)
+
+    private fun eraseTo(point: InkPoint) {
+        val active = eraser ?: return
+        val page = pages[active.page]
+        val hit = touchedMarks(active.last, point, eraserRadius(active.page), page.marks)
+        active.last = point
+        if (hit.isNotEmpty()) {
+            val ids = hit.mapTo(HashSet()) { it.id }
+            page.marks.removeAll { it.id in ids }
+            active.removed.addAll(hit)
+            page.resetChunks()
+            paper.invalidate()
+        }
+        guide.invalidate()
+    }
+
+    private fun finishEraser() {
+        val active = eraser ?: return
+        eraser = null
+        guide.invalidate()
+        if (active.removed.isEmpty()) return
+        val edit = MarkEdit(remove = active.removed.toList())
+        remember(active.page, edit)
+        applyEdit(active.page, edit)
+    }
+
+    private fun cancelEraser() {
+        val active = eraser ?: return
+        eraser = null
+        if (active.removed.isNotEmpty()) {
+            val page = pages[active.page]
+            page.marks.addAll(active.removed)
+            page.marks.sortBy { it.id }
+            page.resetChunks()
+            paper.invalidate()
+        }
+        guide.invalidate()
     }
 
     private fun trackPen(event: MotionEvent): Boolean {
@@ -898,17 +1008,30 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
             pathEffect = DashPathEffect(floatArrayOf(5f, 3f), 0f)
         }
         private val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff2f6b52.toInt() }
+        private val eraserRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xff526459.toInt()
+            style = Paint.Style.STROKE
+        }
+        private val eraserFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33ffffff }
         private val handleRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             style = Paint.Style.STROKE
         }
 
         override fun onDraw(canvas: Canvas) {
-            if (!hasSelection && lassoPoints.isEmpty()) return
-            val page = if (hasSelection) selectionPage else activePage
+            val erasing = eraser
+            if (!hasSelection && lassoPoints.isEmpty() && erasing == null) return
+            val page = erasing?.page ?: if (hasSelection) selectionPage else activePage
             pageToScreen(page, pageToScreen)
             canvas.save()
             canvas.concat(pageToScreen)
+            // The eraser's reach, around the pen tip.
+            if (erasing != null) {
+                val radius = eraserRadius(page)
+                eraserRing.strokeWidth = 1.5f * resources.displayMetrics.density / viewport.scale(page)
+                canvas.drawCircle(erasing.last.x, erasing.last.y, radius, eraserFill)
+                canvas.drawCircle(erasing.last.x, erasing.last.y, radius, eraserRing)
+            }
             if (hasSelection) {
                 val unit = 1f / viewport.scale(page)
                 val pad = 3f * unit

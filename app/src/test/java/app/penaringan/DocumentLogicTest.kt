@@ -153,6 +153,25 @@ class DocumentLogicTest {
     }
 
     @Test
+    fun eraserMeasuresTheGapBetweenItsPathAndAStrokeSegment() {
+        fun p(x: Float, y: Float) = InkPoint(x, y)
+        // Crossing paths touch.
+        assertEquals(0f, segmentDistance(p(0f, 0f), p(10f, 10f), p(0f, 10f), p(10f, 0f)), 0.0001f)
+        // Parallel, 3 apart.
+        assertEquals(3f, segmentDistance(p(0f, 0f), p(10f, 0f), p(2f, 3f), p(8f, 3f)), 0.0001f)
+        // In line, end to end with a gap of 4.
+        assertEquals(4f, segmentDistance(p(0f, 0f), p(10f, 0f), p(14f, 0f), p(20f, 0f)), 0.0001f)
+        // Collinear and overlapping.
+        assertEquals(0f, segmentDistance(p(0f, 0f), p(10f, 0f), p(5f, 0f), p(20f, 0f)), 0.0001f)
+        // A dot (a segment from a point to itself) beside the middle of the path.
+        assertEquals(5f, segmentDistance(p(0f, 0f), p(10f, 0f), p(5f, 5f), p(5f, 5f)), 0.0001f)
+        // A pen that has not moved yet is a point too: from it to a dot 3, 4 away is 5.
+        assertEquals(5f, segmentDistance(p(1f, 1f), p(1f, 1f), p(4f, 5f), p(4f, 5f)), 0.0001f)
+        // Past the end of a segment, the distance is to that end.
+        assertEquals(5f, pointDistance(p(13f, 4f), p(0f, 0f), p(10f, 0f)), 0.0001f)
+    }
+
+    @Test
     fun canReadAnOptionalPublicPowerPointFixture() {
         val path = System.getenv("PENARINGAN_PUBLIC_PPT") ?: return
         val slides = LegacySlides.read(java.io.File(path))

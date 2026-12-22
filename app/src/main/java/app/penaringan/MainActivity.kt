@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var pad: WritingPad
     private lateinit var store: ScratchStore
     private lateinit var documents: DocumentFiles
+    private lateinit var backups: LibraryBackup
     private lateinit var status: TextView
     private lateinit var compactStatus: TextView
     private lateinit var rootView: View
@@ -62,6 +63,7 @@ class MainActivity : Activity() {
     private lateinit var closeFolder: TextView
     private lateinit var newBook: TextView
     private lateinit var newFolder: TextView
+    private lateinit var backup: TextView
     private lateinit var addPage: TextView
     private lateinit var removePage: TextView
     private lateinit var tint: TextView
@@ -80,6 +82,7 @@ class MainActivity : Activity() {
     private var loadFailed = false
     private var colorIndex = 0
     private var widthIndex = 1
+    private var eraserIndex = 0
     private var document = DocumentRef.scratch
     private var pageIndex = 0
     private var pageLoaded = false
@@ -100,6 +103,7 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         store = ScratchStore(this)
         documents = DocumentFiles(this, store)
+        backups = LibraryBackup(this, store, documents)
         pad = WritingPad(this)
         pad.onEdit = { page, edit ->
             val key = PageKey(document.id, page)
@@ -131,6 +135,7 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("pen", MODE_PRIVATE)
         colorIndex = prefs.getInt("color", 0).coerceIn(COLORS.indices)
         widthIndex = prefs.getInt("width", 1).coerceIn(WIDTHS.indices)
+        eraserIndex = prefs.getInt("eraser", 0).coerceIn(ERASER_RADII.indices)
         updatePen()
 
         val root = LinearLayout(this).apply {
@@ -236,7 +241,8 @@ class MainActivity : Activity() {
                     newBook = control("+ Buku baru", Ui.Style.FILLED) { createBook() }
                     imports = control("Impor PDF / slide", Ui.Style.SOFT) { showImportChoices() }
                     newFolder = control("+ Folder", Ui.Style.SOFT) { createFolder() }
-                    listOf(newBook, imports, newFolder).forEach {
+                    backup = control("Cadangan", Ui.Style.SOFT) { showBackupChoices() }
+                    listOf(newBook, imports, newFolder, backup).forEach {
                         addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4); marginEnd = dp(4) })
                     }
                 })
@@ -269,8 +275,8 @@ class MainActivity : Activity() {
             tint.setOnClickListener { choosePenColor() }
             // Colour stays in the compact full-screen toolbar too.
             addView(tint)
+            // The size of the pen, or of the eraser while it is the tool.
             penSize = control(WIDTH_NAMES[widthIndex]) { choosePenSize() }
-            penSize.contentDescription = "Ukuran pena"
             addView(penSize)
             secondaryTools.add(penSize)
             undo = control("Urungkan") { if (idle()) pad.undo() }
@@ -741,7 +747,7 @@ class MainActivity : Activity() {
         if (document.pageCount > 1) entries.add("Hapus halaman ini" to ::confirmDeletePage)
         if (pad.canPaste) entries.add("Tempel tulisan" to ::pasteInk)
         if (fullScreenVisible) {
-            entries.add("Ukuran pena · ${WIDTH_NAMES[widthIndex]}" to ::choosePenSize)
+            entries.add("${sizeTitle()} · ${sizeName()}" to ::choosePenSize)
             entries.add("Zoom" to {
                 AlertDialog.Builder(this).setTitle("Zoom")
                     .setItems(arrayOf("Perkecil", "Perbesar", "Pas Halaman")) { _, index ->
@@ -925,14 +931,14 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** Opens the Android file picker. Only backups may go to cloud storage such as Google Drive. */
     @Suppress("DEPRECATION")
-    private fun openPicker(intent: Intent, code: Int) {
+    private fun openPicker(intent: Intent, code: Int, localOnly: Boolean = true) {
         if (!canNavigate()) return
         try {
-            startActivityForResult(
-                intent.addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY, true),
-                code,
-            )
+            intent.addCategory(Intent.CATEGORY_OPENABLE)
+            if (localOnly) intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+            startActivityForResult(intent, code)
             awaitingPicker = true
             updateStatus()
         } catch (_: android.content.ActivityNotFoundException) {
@@ -944,15 +950,21 @@ class MainActivity : Activity() {
     @Deprecated("Uses the framework document picker.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode !in IMPORT_DOCUMENT..EXPORT_PNG) return
+        if (requestCode !in IMPORT_DOCUMENT..BACKUP_OPEN) return
         awaitingPicker = false
         val key = exportKey
         exportKey = null
         val uri = data?.data
         if (resultCode == RESULT_OK && uri != null) {
             val run = {
-                if (requestCode == IMPORT_DOCUMENT) importDocument(uri)
-                else if (key != null) exportDocument(key, if (requestCode == EXPORT_PDF) ExportFormat.PDF else ExportFormat.PNG, uri)
+                when (requestCode) {
+                    IMPORT_DOCUMENT -> importDocument(uri)
+                    BACKUP_SAVE -> writeBackup(uri)
+                    BACKUP_OPEN -> inspectBackup(uri)
+                    else -> if (key != null) {
+                        exportDocument(key, if (requestCode == EXPORT_PDF) ExportFormat.PDF else ExportFormat.PNG, uri)
+                    }
+                }
             }
             if (busy == null) run() else deferredResult = run
         }
@@ -1004,6 +1016,132 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showBackupChoices() {
+        if (!canNavigate()) return
+        val last = getSharedPreferences("backup", MODE_PRIVATE).getLong("last", 0L)
+        val lastText = if (last == 0L) "Belum pernah dicadangkan." else "Terakhir dicadangkan: ${longDate(last)}."
+        AlertDialog.Builder(this).setTitle("Cadangan")
+            .setMessage(
+                "Simpan semua buku, dokumen, folder, dan coretan ke satu file .penaringan. " +
+                    "Simpan di Google Drive supaya tetap aman kalau tablet di-reset atau aplikasi dihapus.\n\n$lastText",
+            )
+            .setPositiveButton("Cadangkan sekarang") { _, _ ->
+                val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date())
+                openPicker(
+                    Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream")
+                        .putExtra(Intent.EXTRA_TITLE, "PenaRingan-cadangan-$day.penaringan"),
+                    BACKUP_SAVE, localOnly = false,
+                )
+            }
+            .setNeutralButton("Pulihkan dari file") { _, _ ->
+                // A .penaringan file has no type Android knows, so the picker shows every file.
+                openPicker(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), BACKUP_OPEN, localOnly = false)
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
+    }
+
+    private fun longDate(time: Long): String =
+        java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM, java.util.Locale.forLanguageTag("id-ID"))
+            .format(java.util.Date(time))
+
+    /** Reports progress of a long backup task in the status, where it can also be cancelled. */
+    private fun transferProgress(token: AtomicBoolean, label: String): (Int, Int) -> Unit = { index, count ->
+        runOnUiThread {
+            if (!isDestroyed && cancelTransfer === token) {
+                busy = "$label $index/$count"
+                updateStatus()
+            }
+        }
+    }
+
+    private fun backupFailure(failure: Throwable, cancelled: String, fallback: String) {
+        if (failure is CancellationException) {
+            message(cancelled)
+            return
+        }
+        AlertDialog.Builder(this).setTitle("Cadangan")
+            .setMessage(
+                when (failure) {
+                    is BackupException -> failure.message
+                    is SecurityException -> "File tidak dapat diakses."
+                    else -> fallback
+                },
+            )
+            .setPositiveButton("Tutup", null)
+            .show()
+    }
+
+    private fun writeBackup(uri: Uri) {
+        val token = AtomicBoolean()
+        cancelTransfer = token
+        work("Mencadangkan…", { backups.write(uri, token::get, transferProgress(token, "Mencadangkan")) }, onError = {
+            cancelTransfer = null
+            backupFailure(it, "Pencadangan dibatalkan.", "Cadangan gagal disimpan. Coba simpan di tempat lain.")
+        }) {
+            cancelTransfer = null
+            getSharedPreferences("backup", MODE_PRIVATE).edit().putLong("last", System.currentTimeMillis()).apply()
+            message("Cadangan tersimpan.")
+        }
+    }
+
+    private fun inspectBackup(uri: Uri) {
+        val token = AtomicBoolean()
+        cancelTransfer = token
+        work("Memeriksa cadangan…", { backups.inspect(uri, token::get) }, onError = {
+            cancelTransfer = null
+            backupFailure(it, "Pemulihan dibatalkan.", "File cadangan tidak bisa dibaca.")
+        }) { summary ->
+            cancelTransfer = null
+            confirmRestore(summary)
+        }
+    }
+
+    private fun describe(summary: BackupSummary) = listOfNotNull(
+        summary.books.takeIf { it > 0 }?.let { "$it buku" },
+        summary.imported.takeIf { it > 0 }?.let { "$it dokumen" },
+        summary.folders.size.takeIf { it > 0 }?.let { "$it folder" },
+    ).joinToString(", ")
+
+    private fun confirmRestore(summary: BackupSummary) {
+        if (summary.documents.isEmpty() && summary.folders.isEmpty()) {
+            summary.file.delete()
+            message("Cadangan ini kosong.")
+            return
+        }
+        var restoring = false
+        val created = if (summary.created > 0) " tanggal ${longDate(summary.created)}" else ""
+        AlertDialog.Builder(this).setTitle("Pulihkan cadangan?")
+            .setMessage("Tambahkan ${describe(summary)} dari cadangan$created? Catatan yang sudah ada tidak diubah.")
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Pulihkan") { _, _ ->
+                if (canNavigate()) {
+                    restoring = true
+                    restoreBackup(summary)
+                }
+            }
+            .setOnDismissListener { if (!restoring) summary.file.delete() }
+            .show()
+    }
+
+    private fun restoreBackup(summary: BackupSummary) {
+        val token = AtomicBoolean()
+        cancelTransfer = token
+        val contents = describe(summary)
+        work("Memulihkan…", {
+            backups.restore(summary, token::get, transferProgress(token, "Memulihkan"))
+            store.library()
+        }, onError = {
+            cancelTransfer = null
+            backupFailure(it, "Pemulihan dibatalkan. Tidak ada yang ditambahkan.", "Cadangan gagal dipulihkan. Tidak ada yang ditambahkan.")
+        }) { library ->
+            cancelTransfer = null
+            folderId = null
+            renderLibrary(library)
+            message("Dipulihkan: $contents.", long = true)
+        }
+    }
+
     private fun save(key: PageKey, retry: Boolean = false, action: () -> Unit) {
         pendingSaves++
         updateStatus()
@@ -1047,6 +1185,7 @@ class MainActivity : Activity() {
         enabled(imports, canSwitch)
         enabled(newBook, canSwitch)
         enabled(newFolder, canSwitch)
+        enabled(backup, canSwitch)
         libraryPanel.setUsable(canSwitch)
         enabled(export, canSwitch && pageLoaded)
         enabled(pageActions, canSwitch && pageLoaded)
@@ -1056,9 +1195,12 @@ class MainActivity : Activity() {
         enabled(removePage, canSwitch && pageLoaded && document.pageCount > 1)
         documentTitle.text = document.title
         lasso.text = pad.tool.label
+        penSize.text = sizeName()
+        penSize.contentDescription = sizeTitle()
         val pageText = when (pad.tool) {
             InkTool.PEN -> R.string.page_count
             InkTool.LINE -> R.string.page_count_line
+            InkTool.ERASE -> R.string.page_count_erase
             InkTool.DELETE -> R.string.page_count_lasso_delete
             InkTool.MOVE -> R.string.page_count_lasso_move
         }
@@ -1089,8 +1231,9 @@ class MainActivity : Activity() {
 
     private fun updatePen() {
         pad.setPen(COLORS[colorIndex], WIDTHS[widthIndex])
+        pad.eraserRadiusDp = ERASER_RADII[eraserIndex]
         getSharedPreferences("pen", MODE_PRIVATE).edit()
-            .putInt("color", colorIndex).putInt("width", widthIndex).apply()
+            .putInt("color", colorIndex).putInt("width", widthIndex).putInt("eraser", eraserIndex).apply()
     }
 
     private fun confirmClear() {
@@ -1129,10 +1272,18 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun erasing() = pad.tool == InkTool.ERASE
+
+    private fun sizeTitle() = if (erasing()) "Ukuran penghapus" else "Ukuran pena"
+
+    private fun sizeName() = if (erasing()) ERASER_NAMES[eraserIndex] else WIDTH_NAMES[widthIndex]
+
+    /** Chooses the pen width, or the eraser size while the eraser is the tool. */
     private fun choosePenSize() {
-        choose("Ukuran pena", WIDTH_NAMES, widthIndex) {
-            widthIndex = it
-            penSize.text = WIDTH_NAMES[it]
+        val eraser = erasing()
+        choose(sizeTitle(), if (eraser) ERASER_NAMES else WIDTH_NAMES, if (eraser) eraserIndex else widthIndex) {
+            if (eraser) eraserIndex = it else widthIndex = it
+            penSize.text = sizeName()
             updatePen()
         }
     }
@@ -1176,6 +1327,8 @@ class MainActivity : Activity() {
         private const val IMPORT_DOCUMENT = 200
         private const val EXPORT_PDF = 201
         private const val EXPORT_PNG = 202
+        private const val BACKUP_SAVE = 203
+        private const val BACKUP_OPEN = 204
         private const val WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         private val PRESENTATION_TYPES = arrayOf(
             "application/vnd.ms-powerpoint",
@@ -1192,5 +1345,9 @@ class MainActivity : Activity() {
         private val COLOR_NAMES = arrayOf("Hitam", "Biru", "Merah", "Hijau", "Ungu", "Abu-abu")
         private val WIDTHS = floatArrayOf(1.3f, 2.1f, 3.6f)
         private val WIDTH_NAMES = arrayOf("Tipis", "Sedang", "Tebal")
+
+        /** Eraser reach around the pen tip, in dp on screen. */
+        private val ERASER_RADII = floatArrayOf(8f, 20f)
+        private val ERASER_NAMES = arrayOf("Kecil", "Besar")
     }
 }

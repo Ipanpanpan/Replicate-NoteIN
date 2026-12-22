@@ -12,13 +12,19 @@ import androidx.ink.storage.encode
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 class DocumentsTest {
@@ -347,6 +353,219 @@ class DocumentsTest {
             }
             folder.listFiles()?.forEach { it.delete() }
             folder.delete()
+        }
+    }
+
+    /**
+     * A library with the default book, a three-page book with ink on two pages, and a two-page PDF in
+     * a folder with a blank page added between its pages and ink on it, plus an empty folder.
+     */
+    private fun fillLibrary(store: ScratchStore, files: DocumentFiles, folder: File): DocumentRef {
+        val book = store.addDocument("Buku tiga halaman", null, 3)
+        store.apply(PageKey(book.id, 0), MarkEdit(add = listOf(mark().copy(offsetY = 5f))))
+        store.apply(PageKey(book.id, 2), MarkEdit(add = listOf(mark().copy(id = 2, offsetX = 40f), mark().copy(id = 3))))
+        val lectures = store.addFolder("Kuliah")
+        store.addFolder("Kosong")
+        val source = File(folder, "slides.pdf")
+        val pdf = PdfDocument()
+        try {
+            listOf(PageSize(400, 300), PageSize(300, 500)).forEachIndexed { i, size ->
+                val page = pdf.startPage(PdfDocument.PageInfo.Builder(size.width, size.height, i + 1).create())
+                page.canvas.drawColor(0xffc7eedc.toInt())
+                pdf.finishPage(page)
+            }
+            source.outputStream().use(pdf::writeTo)
+        } finally {
+            pdf.close()
+        }
+        val imported = files.import(Uri.fromFile(source), lectures)
+        val grown = store.insertPage(imported, 1, PageSize(320, 200))
+        store.apply(PageKey(grown.id, 1), MarkEdit(add = listOf(mark().copy(offsetY = 15f))))
+        store.setLastPage(grown.id, 2)
+        return book
+    }
+
+    private data class SavedMark(
+        val page: Int, val id: Long, val argb: Int, val width: Float, val pressure: Boolean,
+        val offsetX: Float, val offsetY: Float, val samples: List<Byte>,
+    )
+
+    private fun savedMarks(store: ScratchStore, documentId: Long) = buildList {
+        store.forEachRawMark(documentId) {
+            add(SavedMark(it.page, it.id, it.argb, it.width, it.pressure, it.offsetX, it.offsetY, it.samples.toList()))
+        }
+    }
+
+    private fun storedPdfs() = context.filesDir.resolve("documents").list()?.filter { it.endsWith(".pdf") }?.toSet().orEmpty()
+
+    private fun deleteStoredPdfs(names: Collection<String>) = names.forEach {
+        context.filesDir.resolve("documents").resolve(it).delete()
+        context.filesDir.resolve("documents").resolve("$it.sizes").delete()
+    }
+
+    @Test
+    fun backupRoundTripAddsBooksDocumentsFoldersAndInk() {
+        val name = "backup-${UUID.randomUUID()}.db"
+        val fresh = "restore-${UUID.randomUUID()}.db"
+        val folder = context.cacheDir.resolve(name).apply { mkdir() }
+        val pdfsBefore = storedPdfs()
+        try {
+            ScratchStore(context, name).use { store ->
+                val files = DocumentFiles(context, store)
+                val backups = LibraryBackup(context, store, files)
+                val book = fillLibrary(store, files, folder)
+                val before = store.library()
+                val archive = File(folder, "cadangan.penaringan")
+                backups.write(Uri.fromFile(archive))
+
+                // Into an empty library: the folders are created, with their documents in them.
+                ScratchStore(context, fresh).use { other ->
+                    val otherBackups = LibraryBackup(context, other, DocumentFiles(context, other))
+                    val summary = otherBackups.inspect(Uri.fromFile(archive))
+                    assertEquals(2, summary.books)
+                    assertEquals(1, summary.imported)
+                    assertEquals(setOf("Kuliah", "Kosong"), summary.folders.values.toSet())
+                    assertEquals(3, otherBackups.restore(summary))
+                    assertTrue(!summary.file.exists())
+                    assertEquals(setOf("Kuliah", "Kosong"), other.library().folders.map { it.title }.toSet())
+                    val restored = other.documents().single { it.fileName != null }
+                    assertEquals("Kuliah", other.library().folders.single { it.id == restored.folderId }.title)
+                }
+
+                // Into the same library: everything already there stays, and same-titled folders are shared.
+                val summary = backups.inspect(Uri.fromFile(archive))
+                assertEquals(3, backups.restore(summary))
+                val after = store.library()
+                assertEquals(before.folders, after.folders)
+                val added = after.documents.filter { document -> before.documents.none { it.id == document.id } }
+                assertEquals(3, added.size)
+                for (original in before.documents) {
+                    assertTrue(original in after.documents)
+                    val copy = added.single { it.title == original.title }
+                    assertEquals(original.pageCount, copy.pageCount)
+                    assertEquals(original.lastPage, copy.lastPage)
+                    assertEquals(original.folderId, copy.folderId)
+                    if (original.fileName == null) {
+                        assertNull(copy.fileName)
+                    } else {
+                        assertNotEquals(original.fileName, copy.fileName)
+                        assertEquals(store.pageLayout(original), store.pageLayout(copy))
+                        assertEquals(files.pageSizes(original), files.pageSizes(copy))
+                        files.preview(copy, 2).background?.recycle()
+                    }
+                    assertEquals(savedMarks(store, original.id), savedMarks(store, copy.id))
+                }
+                // Restored strokes load like any other.
+                val copy = added.single { it.title == book.title }
+                assertEquals(2, store.load(PageKey(copy.id, 2)).size)
+                assertEquals(1, store.load(PageKey(book.id, 0)).size)
+            }
+        } finally {
+            context.deleteDatabase(name)
+            context.deleteDatabase(fresh)
+            deleteStoredPdfs(storedPdfs() - pdfsBefore)
+            folder.listFiles()?.forEach { it.delete() }
+            folder.delete()
+        }
+    }
+
+    @Test
+    fun restoreRejectsCorruptBackupsWithoutChangingTheLibrary() {
+        val name = "backup-bad-${UUID.randomUUID()}.db"
+        val folder = context.cacheDir.resolve(name).apply { mkdir() }
+        val pdfsBefore = storedPdfs()
+        try {
+            ScratchStore(context, name).use { store ->
+                val files = DocumentFiles(context, store)
+                val backups = LibraryBackup(context, store, files)
+                fillLibrary(store, files, folder)
+                val archive = File(folder, "cadangan.penaringan")
+                backups.write(Uri.fromFile(archive))
+                val library = store.library()
+                val pdfs = storedPdfs()
+
+                fun rejected(file: File, during: String = "inspect"): String {
+                    val failure = assertThrows(BackupException::class.java) {
+                        val summary = backups.inspect(Uri.fromFile(file))
+                        assertEquals("restore", during)
+                        backups.restore(summary)
+                    }
+                    assertEquals(library, store.library())
+                    assertEquals(pdfs, storedPdfs())
+                    return checkNotNull(failure.message)
+                }
+
+                val text = File(folder, "bukan.penaringan").apply { writeText("catatan biasa") }
+                assertEquals("File ini bukan cadangan PenaRingan.", rejected(text))
+
+                val bytes = archive.readBytes()
+                val cut = File(folder, "terpotong.penaringan").apply { writeBytes(bytes.copyOf(bytes.size / 2)) }
+                rejected(cut)
+
+                val newer = rewrite(archive, File(folder, "baru.penaringan")) { entry, data ->
+                    if (entry == "manifest.json") JSONObject(String(data)).put("version", 2).toString().toByteArray() else data
+                }
+                assertTrue(rejected(newer).contains("versi yang lebih baru"))
+
+                // A changed PDF no longer matches its checksum. It is copied first, so it must be removed again.
+                val badPdf = rewrite(archive, File(folder, "pdf-rusak.penaringan")) { entry, data ->
+                    if (entry.startsWith("files/")) data.copyOf().also { it[it.size / 2] = (it[it.size / 2] + 1).toByte() } else data
+                }
+                assertEquals("File cadangan rusak atau tidak lengkap.", rejected(badPdf, during = "restore"))
+
+                // Strokes that cannot be decoded, even with a manifest that vouches for them.
+                val inkName = ZipFile(archive).use { zip ->
+                    val manifest = JSONObject(zip.getInputStream(zip.getEntry("manifest.json")).readBytes().toString(Charsets.UTF_8))
+                    val documents = manifest.getJSONArray("documents")
+                    (0 until documents.length()).map { documents.getJSONObject(it) }
+                        .single { it.getString("title") == "Buku tiga halaman" }.getJSONObject("ink").getString("name")
+                }
+                val garbage = rewriteWithManifest(archive, File(folder, "coretan-rusak.penaringan"), inkName) { data ->
+                    // After the magic number and the first stroke's 34 bytes of fields come its samples.
+                    data.copyOf().also { for (i in 38 until minOf(it.size - 1, 60)) it[i] = 0x7f }
+                }
+                assertEquals("File cadangan rusak atau tidak lengkap.", rejected(garbage, during = "restore"))
+            }
+        } finally {
+            context.deleteDatabase(name)
+            deleteStoredPdfs(storedPdfs() - pdfsBefore)
+            folder.listFiles()?.forEach { it.delete() }
+            folder.delete()
+        }
+    }
+
+    /** A copy of a backup with some entries changed. */
+    private fun rewrite(source: File, target: File, change: (String, ByteArray) -> ByteArray): File {
+        ZipFile(source).use { zip ->
+            ZipOutputStream(target.outputStream()).use { out ->
+                for (entry in zip.entries()) {
+                    out.putNextEntry(ZipEntry(entry.name))
+                    out.write(change(entry.name, zip.getInputStream(entry).readBytes()))
+                    out.closeEntry()
+                }
+            }
+        }
+        return target
+    }
+
+    /** A copy of a backup with one entry changed, and the manifest updated to match it. */
+    private fun rewriteWithManifest(source: File, target: File, name: String, change: (ByteArray) -> ByteArray): File {
+        val changed = ZipFile(source).use { change(it.getInputStream(it.getEntry(name)).readBytes()) }
+        val hash = MessageDigest.getInstance("SHA-256").digest(changed).joinToString("") { "%02x".format(it) }
+        return rewrite(source, target) { entry, data ->
+            when (entry) {
+                name -> changed
+                "manifest.json" -> {
+                    val manifest = JSONObject(String(data))
+                    val documents = manifest.getJSONArray("documents")
+                    for (i in 0 until documents.length()) {
+                        val ink = documents.getJSONObject(i).getJSONObject("ink")
+                        if (ink.getString("name") == name) ink.put("size", changed.size.toLong()).put("sha256", hash)
+                    }
+                    manifest.toString().toByteArray()
+                }
+                else -> data
+            }
         }
     }
 

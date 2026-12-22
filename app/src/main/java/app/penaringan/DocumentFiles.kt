@@ -120,6 +120,28 @@ internal class DocumentFiles(private val context: Context, private val store: Sc
         }
     }
 
+    /** The stored copy of an imported document, by its file name in the library. */
+    fun storedFile(name: String) = File(library, name)
+
+    /** A new, unused place in the library for an imported document's PDF. */
+    fun newStoredFile(): File {
+        check(library.isDirectory || library.mkdirs())
+        return File(library, "${UUID.randomUUID()}.pdf")
+    }
+
+    /** Checks a PDF placed with [newStoredFile] and returns its page count. Its page sizes are kept for later. */
+    fun adopt(file: File, cancelled: () -> Boolean = { false }): Int {
+        val sizes = measure(file) { if (cancelled()) throw CancellationException() }
+        saveSizes(file.name, sizes)
+        return sizes.size
+    }
+
+    /** Removes a PDF from the library that no document lists. */
+    fun discard(file: File) {
+        file.delete()
+        sizesFile(file.name).delete()
+    }
+
     /** Sizes of the pages shown in the editor, in order. */
     fun pageSizes(document: DocumentRef): List<PageSize> {
         val name = document.fileName ?: return List(document.pageCount) { PageSize() }

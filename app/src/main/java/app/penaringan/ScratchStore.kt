@@ -32,6 +32,12 @@ internal data class LayoutPage(val sourceIndex: Int?, val blankSize: PageSize = 
 internal data class NoteFolder(val id: Long, val title: String)
 internal data class NotebookLibrary(val documents: List<DocumentRef>, val folders: List<NoteFolder>)
 
+/** A stored stroke as its table columns, with its samples still encoded. Backups copy these as they are. */
+internal class RawMark(
+    val page: Int, val id: Long, val argb: Int, val width: Float, val pressure: Boolean,
+    val offsetX: Float, val offsetY: Float, val samples: ByteArray,
+)
+
 internal data class MarkEdit(val add: List<InkMark> = emptyList(), val remove: List<InkMark> = emptyList()) {
     fun reversed() = MarkEdit(remove, add)
 }
@@ -323,6 +329,64 @@ internal class ScratchStore(context: Context, name: String = "scratch-v1.db") :
     }
 
     private fun PageKey.arguments() = arrayOf(documentId.toString(), index.toString())
+
+    /** Every stroke of a document, page by page, without decoding it. */
+    fun forEachRawMark(documentId: Long, action: (RawMark) -> Unit) {
+        readableDatabase.rawQuery(
+            """SELECT page_index, id, argb, width, pressure, offset_x, offset_y, samples FROM marks
+               WHERE document_id = ? ORDER BY page_index, id""",
+            documentId.arg(),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                action(RawMark(
+                    cursor.getInt(0), cursor.getLong(1), cursor.getInt(2), cursor.getFloat(3), cursor.getInt(4) != 0,
+                    cursor.getFloat(5), cursor.getFloat(6), cursor.getBlob(7),
+                ))
+            }
+        }
+    }
+
+    /** Adds the contents of a backup in one transaction: everything [fill] adds, or nothing if it throws. */
+    fun restore(fill: (Restorer) -> Unit) = transaction { db -> fill(Restorer(db)) }
+
+    inner class Restorer internal constructor(private val db: SQLiteDatabase) {
+        /** A folder with this title, the one already there if the title matches regardless of case. */
+        fun folder(title: String): Long {
+            db.rawQuery("SELECT id FROM folders WHERE title = ? COLLATE NOCASE ORDER BY id LIMIT 1", arrayOf(title)).use {
+                if (it.moveToFirst()) return it.getLong(0)
+            }
+            return db.insertOrThrow("folders", null, ContentValues().apply { put("title", title) })
+        }
+
+        fun document(
+            title: String, fileName: String?, pageCount: Int, lastPage: Int, folderId: Long?, layout: List<LayoutPage>,
+        ): Long {
+            require(fileName == null || layout.size == pageCount)
+            val id = db.insertOrThrow("documents", null, ContentValues().apply {
+                put("title", title)
+                put("file_name", fileName)
+                put("page_count", pageCount)
+                put("last_page", lastPage)
+                put("folder_id", folderId)
+            })
+            if (fileName != null) layout.forEachIndexed { position, page -> insertLayout(db, id, position, page) }
+            return id
+        }
+
+        fun mark(documentId: Long, mark: RawMark) {
+            db.insertOrThrow("marks", null, ContentValues().apply {
+                put("document_id", documentId)
+                put("page_index", mark.page)
+                put("id", mark.id)
+                put("argb", mark.argb)
+                put("width", mark.width)
+                put("pressure", if (mark.pressure) 1 else 0)
+                put("samples", mark.samples)
+                put("offset_x", mark.offsetX)
+                put("offset_y", mark.offsetY)
+            })
+        }
+    }
 
     private fun insert(db: SQLiteDatabase, key: PageKey, mark: InkMark) {
         val samples = ByteArrayOutputStream().apply { mark.stroke.inputs.encode(this) }

@@ -455,6 +455,146 @@ class WritingPadTest {
         }
     }
 
+    /** Three level lines, at a quarter, 35 and 45 percent of the height, made with the line tool. */
+    private fun drawThreeLines(pad: WritingPad) {
+        val tool = pad.tool
+        pad.tool = InkTool.LINE
+        for (y in listOf(0.25f, 0.35f, 0.45f)) {
+            val pen = Pointer(9, MotionEvent.TOOL_TYPE_STYLUS, 0.2f, y = y)
+            gesture(pad, pen, pen.copy(x = 0.7f))
+        }
+        pad.tool = tool
+    }
+
+    /** The height, as a fraction of the pad, of each stroke on the page in view. */
+    private fun lineHeights(pad: WritingPad): List<Float> {
+        val matrix = android.graphics.Matrix()
+        return pad.snapshot().map { mark ->
+            val box = checkNotNull(mark.stroke.shape.computeBoundingBox())
+            val point = floatArrayOf(0f, (box.yMin + box.yMax) / 2 + mark.offsetY)
+            pageToPad(pad, matrix)
+            matrix.mapPoints(point)
+            point[1] / pad.height
+        }.sorted()
+    }
+
+    /** Page points to pad pixels for page 0, which fills the width at 100 percent. */
+    private fun pageToPad(pad: WritingPad, matrix: android.graphics.Matrix) {
+        val size = pad.pageSize(0)
+        val margin = 7 * pad.resources.displayMetrics.density
+        val scale = (pad.width - 2 * margin) / size.width
+        matrix.setScale(scale, scale)
+        matrix.postTranslate(margin, margin)
+    }
+
+    @Test
+    fun eraserRemovesWholeStrokesItTouchesAsOneUndoStep() {
+        val document = ScratchStore(context).use { it.addDocument("Penghapus", null, 1) }
+        val activity = launch()
+        try {
+            val pad = waitForPad(activity, document.title)
+            instrumentation.runOnMainSync {
+                drawThreeLines(pad)
+                assertEquals(3, pad.snapshot().size)
+                pad.tool = InkTool.ERASE
+                // Straight down through the lower two lines. Each goes as soon as the pen crosses it.
+                val pen = Pointer(9, MotionEvent.TOOL_TYPE_STYLUS, 0.4f, y = 0.3f)
+                val down = SystemClock.uptimeMillis() - 40
+                send(pad, down, 0, MotionEvent.ACTION_DOWN, arrayOf(pen))
+                assertEquals(3, pad.snapshot().size)
+                send(pad, down, 10, MotionEvent.ACTION_MOVE, arrayOf(pen.copy(y = 0.4f)))
+                assertEquals(2, pad.snapshot().size)
+                assertTrue(pad.hasPendingInk)
+                send(pad, down, 20, MotionEvent.ACTION_MOVE, arrayOf(pen.copy(y = 0.5f)))
+                send(pad, down, 30, MotionEvent.ACTION_UP, arrayOf(pen.copy(y = 0.5f)))
+                assertEquals(1, pad.snapshot().size)
+                assertEquals(0.25f, lineHeights(pad).single(), 0.02f)
+                assertTrue(!pad.hasPendingInk)
+            }
+            val key = PageKey(document.id, 0)
+            waitForSavedMark(key) { it.size == 1 }
+            instrumentation.runOnMainSync {
+                // One gesture, one undo step: both lines come back together.
+                pad.undo()
+                assertEquals(3, pad.snapshot().size)
+            }
+            waitForSavedMark(key) { it.size == 3 }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            ScratchStore(context).use { it.deleteDocument(document.id) }
+        }
+    }
+
+    @Test
+    fun cancelledEraseBringsTheInkBack() {
+        val document = ScratchStore(context).use { it.addDocument("Penghapus batal", null, 1) }
+        val activity = launch()
+        try {
+            val pad = waitForPad(activity, document.title)
+            instrumentation.runOnMainSync {
+                drawThreeLines(pad)
+                pad.tool = InkTool.ERASE
+                val pen = Pointer(9, MotionEvent.TOOL_TYPE_STYLUS, 0.4f, y = 0.2f)
+                // The system cancels the gesture, as it does for a palm.
+                var down = SystemClock.uptimeMillis() - 40
+                send(pad, down, 0, MotionEvent.ACTION_DOWN, arrayOf(pen))
+                send(pad, down, 10, MotionEvent.ACTION_MOVE, arrayOf(pen.copy(y = 0.5f)))
+                assertTrue(pad.snapshot().isEmpty())
+                send(pad, down, 20, MotionEvent.ACTION_CANCEL, arrayOf(pen.copy(y = 0.5f)))
+                assertEquals(3, pad.snapshot().size)
+                // A lift flagged as cancelled counts the same.
+                down = SystemClock.uptimeMillis() - 40
+                send(pad, down, 0, MotionEvent.ACTION_DOWN, arrayOf(pen))
+                send(pad, down, 10, MotionEvent.ACTION_MOVE, arrayOf(pen.copy(y = 0.5f)))
+                send(pad, down, 20, MotionEvent.ACTION_UP, arrayOf(pen.copy(y = 0.5f)), MotionEvent.FLAG_CANCELED)
+                assertEquals(3, pad.snapshot().size)
+                assertTrue(!pad.hasPendingInk)
+                // Nothing was recorded: undo takes away the last line drawn, not an erase.
+                pad.undo()
+                val heights = lineHeights(pad)
+                assertEquals(2, heights.size)
+                assertEquals(0.25f, heights[0], 0.02f)
+                assertEquals(0.35f, heights[1], 0.02f)
+            }
+            waitForSavedMark(PageKey(document.id, 0)) { it.size == 2 }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            ScratchStore(context).use { it.deleteDocument(document.id) }
+        }
+    }
+
+    @Test
+    fun penButtonAndEraserTipEraseWithoutChangingTheTool() {
+        val document = ScratchStore(context).use { it.addDocument("Tombol pena", null, 1) }
+        val activity = launch()
+        try {
+            val pad = waitForPad(activity, document.title)
+            instrumentation.runOnMainSync {
+                drawThreeLines(pad)
+                pad.tool = InkTool.PEN
+                // The side button held while the pen crosses the top line.
+                val held = Pointer(9, MotionEvent.TOOL_TYPE_STYLUS, 0.4f, y = 0.2f)
+                val down = SystemClock.uptimeMillis() - 40
+                val button = MotionEvent.BUTTON_STYLUS_PRIMARY
+                send(pad, down, 0, MotionEvent.ACTION_DOWN, arrayOf(held), buttons = button)
+                send(pad, down, 10, MotionEvent.ACTION_MOVE, arrayOf(held.copy(y = 0.3f)), buttons = button)
+                send(pad, down, 20, MotionEvent.ACTION_UP, arrayOf(held.copy(y = 0.3f)), buttons = button)
+                assertEquals(2, pad.snapshot().size)
+                // The eraser end of a pen crosses the middle line.
+                val tip = Pointer(10, MotionEvent.TOOL_TYPE_ERASER, 0.5f, y = 0.32f)
+                gesture(pad, tip, tip.copy(y = 0.4f))
+                assertEquals(1, pad.snapshot().size)
+                assertEquals(0.45f, lineHeights(pad).single(), 0.02f)
+                assertEquals(InkTool.PEN, pad.tool)
+                assertTrue(!pad.hasPendingInk)
+            }
+            waitForSavedMark(PageKey(document.id, 0)) { it.size == 1 }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            ScratchStore(context).use { it.deleteDocument(document.id) }
+        }
+    }
+
     private fun waitForSavedMark(
         key: PageKey = PageKey(), matches: (List<InkMark>) -> Boolean = { it.isNotEmpty() },
     ): List<InkMark> {
@@ -539,6 +679,7 @@ class WritingPadTest {
 
     private fun send(
         pad: WritingPad, down: Long, elapsed: Long, action: Int, pointers: Array<Pointer>, flags: Int = 0,
+        buttons: Int = 0,
     ) {
         val properties = Array(pointers.size) { i ->
             MotionEvent.PointerProperties().apply {
@@ -555,7 +696,7 @@ class WritingPadTest {
             }
         }
         val event = MotionEvent.obtain(
-            down, down + elapsed, action, pointers.size, properties, coords, 0, 0, 1f, 1f,
+            down, down + elapsed, action, pointers.size, properties, coords, 0, buttons, 1f, 1f,
             0, 0, InputDevice.SOURCE_STYLUS, flags,
         )
         try {
