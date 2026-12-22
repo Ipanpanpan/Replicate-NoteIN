@@ -65,6 +65,12 @@ Tes instrumentasi memakai sentuhan sintetis pada APK debug dan mengosongkan hala
 - APK rilis lolos lint dan verifikasi tanda tangan, lalu dipasang di atas 1.1.0 di emulator. Folder, buku, dan coretan bertekanan dari versi lama tetap utuh.
 - PDF 40 halaman campuran potret dan lanskap memakai sekitar 100 MB memori (PSS) setelah digulir sampai akhir. Kelancaran gulir dan penolakan telapak tangan di Redmi Pad 2 fisik masih perlu diuji.
 
+## Validasi 1.4.0
+
+- Delapan tes JVM dan tiga belas tes instrumentasi lulus di Redmi Pad 2 fisik (Android 16, posisi potret). Tes konversi slide dilewati karena konverter tidak terpasang. Tes baru memilih garis dengan Lasso Pilih, menyalin dan menempelnya, lalu memperbesar salinan 1,5 kali lewat titik sudut. Sudut kiri atas tetap di tempat dan tebal coretan ikut membesar. Dua kali Urungkan mengembalikan halaman seperti semula, dan salinan masih bisa ditempel lagi. Tes layar penuh memastikan tombol warna tetap terlihat.
+- Dicek langsung di layar tablet dengan pena simulasi: kotak pilihan dan titik sudutnya, bilah Salin, Tempel, dan Hapus, salinan yang muncul di tengah layar, dan tombol warna di bilah layar penuh. Bilah halaman di bawah muat di layar potret dengan alat apa pun.
+- Build debug dan lint lulus tanpa error. APK rilis ditandatangani dengan sertifikat yang sama dengan 1.3.0 dan dipasang di atasnya. Aplikasi terbuka tanpa crash. Struktur database tidak berubah dari 1.3.0.
+
 ## Validasi 1.3.0
 
 - Delapan tes JVM dan dua belas tes instrumentasi lulus langsung di Redmi Pad 2 fisik (Android 16, posisi potret). Pengujian mencakup undo dengan ketukan dua jari (cubit tidak dihitung), sisip halaman di awal, tengah, dan akhir buku, halaman kosong di tengah PDF impor beserta ukurannya, ekspor PDF dengan halaman tambahan, dan migrasi data 1.2.0 (halaman yang pernah dihapus tetap tersembunyi). Tes konversi slide dilewati karena konverter tidak terpasang.
