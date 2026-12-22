@@ -39,6 +39,7 @@ class WritingPadTest {
                 assertTrue(checkNotNull(findText(root, "Layar penuh")).performClick())
                 assertTrue(!header.isShown)
                 assertTrue(checkNotNull(findText(root, "Keluar")).isShown)
+                assertTrue(checkNotNull(findDescription(root, "Warna pena")).isShown)
                 assertEquals(2f, pad.zoom, 0.01f)
             }
             instrumentation.waitForIdleSync()
@@ -400,6 +401,60 @@ class WritingPadTest {
         }
     }
 
+    @Test
+    fun lassoCopiesPastesAndResizesWithItsCornerHandle() {
+        val document = ScratchStore(context).use { it.addDocument("Salin dan ubah ukuran", null, 1) }
+        val activity = launch()
+        try {
+            val pad = waitForPad(activity, document.title)
+            instrumentation.runOnMainSync {
+                pad.tool = InkTool.LINE
+                val pen = Pointer(9, MotionEvent.TOOL_TYPE_STYLUS, 0.2f, y = 0.3f)
+                gesture(pad, pen, pen.copy(x = 0.5f))
+                pad.tool = InkTool.MOVE
+                val corner = Pointer(3, MotionEvent.TOOL_TYPE_STYLUS, 0.15f, y = 0.2f)
+                gesture(pad, corner, corner.copy(x = 0.55f), corner.copy(x = 0.55f, y = 0.4f), corner.copy(y = 0.4f), corner)
+            }
+            waitForSelection(pad)
+            val key = PageKey(document.id, 0)
+            var original = 0f
+            instrumentation.runOnMainSync {
+                assertEquals(1, pad.copySelection())
+                assertTrue(pad.paste())
+                assertEquals(2, pad.snapshot().size)
+                val pasted = checkNotNull(pad.selectionOnScreen())
+                original = pasted.width()
+                // Drag the handle just outside the bottom right corner half a box width further out.
+                val gap = 6f * pad.resources.displayMetrics.density
+                val handle = Pointer(4, MotionEvent.TOOL_TYPE_STYLUS, (pasted.right + gap) / pad.width,
+                    y = (pasted.bottom + gap) / pad.height)
+                val out = handle.copy(x = handle.x + pasted.width() * 0.5f / pad.width)
+                gesture(pad, handle, out, out)
+                val resized = checkNotNull(pad.selectionOnScreen())
+                assertEquals(1.5f, resized.width() / original, 0.1f)
+                assertEquals(pasted.left, resized.left, 3f)
+                assertEquals(pasted.top, resized.top, 3f)
+            }
+            // Both strokes are stored, one of them half as wide again, with a thicker brush.
+            val saved = waitForSavedMark(key) { marks ->
+                marks.size == 2 && marks.map { it.stroke.brush.size }.distinct().size == 2
+            }
+            val (small, large) = saved.sortedBy { it.stroke.brush.size }
+            assertEquals(1.5f, large.stroke.brush.size / small.stroke.brush.size, 0.1f)
+            instrumentation.runOnMainSync {
+                pad.undo()
+                assertEquals(1, pad.snapshot().map { it.stroke.brush.size }.distinct().size)
+                pad.undo()
+                assertEquals(1, pad.snapshot().size)
+                assertTrue(pad.canPaste)
+            }
+            waitForSavedMark(key) { it.size == 1 }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            ScratchStore(context).use { it.deleteDocument(document.id) }
+        }
+    }
+
     private fun waitForSavedMark(
         key: PageKey = PageKey(), matches: (List<InkMark>) -> Boolean = { it.isNotEmpty() },
     ): List<InkMark> {
@@ -455,6 +510,14 @@ class WritingPadTest {
     }
 
     private fun findPad(view: View): WritingPad? = findView(view, WritingPad::class.java)
+
+    private fun findDescription(view: View, description: String): View? {
+        if (view.contentDescription?.toString() == description) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) findDescription(view.getChildAt(i), description)?.let { return it }
+        }
+        return null
+    }
 
     private fun findText(view: View, text: String): TextView? {
         if (view is TextView && view.text.toString() == text) return view

@@ -27,7 +27,7 @@ import androidx.ink.strokes.Stroke
 import kotlin.math.hypot
 
 internal enum class InkTool(val label: String) {
-    PEN("Pena"), LINE("Garis"), DELETE("Lasso Hapus"), MOVE("Lasso Pindah"),
+    PEN("Pena"), LINE("Garis"), DELETE("Lasso Hapus"), MOVE("Lasso Pilih"),
 }
 
 /** A vertical stack of pages. Ink and backgrounds are held only for the pages near the viewport. */
@@ -78,6 +78,14 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
     private var moveStart: InkPoint? = null
     private var moveBy = InkPoint(0f, 0f)
     private var unmoved: List<InkMark>? = null
+
+    /** True while the pen drags the corner handle instead of the selection itself. */
+    private var resizing = false
+    private var scaleBy = 1f
+
+    /** Copied ink. It outlives the open document, so it can be pasted into another one. */
+    private class Clipboard(val marks: List<InkMark>, val bounds: RectF)
+    private var clipboard: Clipboard? = null
     private var pinch: Pinch? = null
     private var fingerDrag: FingerDrag? = null
     private var velocity: VelocityTracker? = null
@@ -107,6 +115,8 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
     var onLasso: (Int, Lasso) -> Unit = { _, _ -> }
     var onViewportChanged: () -> Unit = {}
     var onTwoFingerTap: () -> Unit = {}
+    var onSelectionChanged: () -> Unit = {}
+    val canPaste get() = clipboard != null
     val pageCount get() = pages.size
     val currentPage get() = viewport.current
     val hasMarks get() = pages[currentPage].marks.isNotEmpty()
@@ -265,13 +275,68 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
     }
 
     fun select(page: Int, items: List<InkMark>) {
+        val changed = selected.isNotEmpty() || items.isNotEmpty()
         selectionPage = page
         selected = items
         selectionBounds = inkBounds(items)
         guide.invalidate()
+        if (changed) onSelectionChanged()
     }
 
     private fun clearSelection() = select(0, emptyList())
+
+    /** Keeps the selected ink for [paste]. Returns how many strokes were copied. */
+    fun copySelection(): Int {
+        if (!hasSelection) return 0
+        clipboard = Clipboard(selected.toList(), RectF(selectionBounds))
+        onSelectionChanged()
+        return selected.size
+    }
+
+    fun deleteSelection() {
+        if (hasSelection && !hasPendingInk) delete(selectionPage, selected)
+    }
+
+    /**
+     * Adds a copy of the clipboard to the page in view, centred on the screen and kept on the page.
+     * The copy becomes the selection, ready to be moved or resized. Undo removes it.
+     */
+    fun paste(): Boolean {
+        val clip = clipboard ?: return false
+        val page = currentPage
+        if (hasPendingInk || width == 0 || !pages[page].loaded) return false
+        val size = viewport.size(page)
+        val toScreen = Matrix()
+        pageToScreen(page, toScreen)
+        val toPage = Matrix()
+        toScreen.invert(toPage)
+        val center = floatArrayOf(width / 2f, height / 2f)
+        toPage.mapPoints(center)
+        val bounds = clip.bounds
+        var dx = center[0].coerceIn(0f, size.width.toFloat()) - bounds.centerX()
+        var dy = center[1].coerceIn(0f, size.height.toFloat()) - bounds.centerY()
+        // Pasting where the original still sits would hide the copy behind it.
+        if (kotlin.math.abs(dx) < PASTE_STEP / 2 && kotlin.math.abs(dy) < PASTE_STEP / 2) {
+            dx += PASTE_STEP
+            dy += PASTE_STEP
+        }
+        dx = dx.coerceIn(-bounds.left, maxOf(-bounds.left, size.width - bounds.right))
+        dy = dy.coerceIn(-bounds.top, maxOf(-bounds.top, size.height - bounds.bottom))
+        val copies = clip.marks.map { it.copy(id = nextId++, offsetX = it.offsetX + dx, offsetY = it.offsetY + dy) }
+        val edit = MarkEdit(add = copies)
+        remember(page, edit)
+        applyEdit(page, edit)
+        select(page, copies)
+        return true
+    }
+
+    /** Where the selection box is drawn, in view pixels. */
+    fun selectionOnScreen(): RectF? {
+        if (!hasSelection) return null
+        val matrix = Matrix()
+        pageToScreen(selectionPage, matrix)
+        return RectF(selectionBounds).also(matrix::mapRect)
+    }
 
     fun changeZoom(multiplier: Float) {
         if (!ready || hasPendingInk) return
@@ -682,11 +747,19 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
                     lassoPointer = event.getPointerId(index)
                     requestUnbufferedDispatch(event)
                     val point = pagePoint(x, y)
-                    val handleMargin = 10f * resources.displayMetrics.density / viewport.scale(activePage)
-                    if (tool == InkTool.MOVE && hasSelection && activePage == selectionPage &&
+                    val density = resources.displayMetrics.density / viewport.scale(activePage)
+                    val handleMargin = 10f * density
+                    val onSelection = tool == InkTool.MOVE && hasSelection && activePage == selectionPage
+                    // The corner handle resizes. It is checked first, because it sits on the edge of the box.
+                    val onHandle = onSelection && hypot(
+                        point.x - (selectionBounds.right + HANDLE_GAP_DP * density),
+                        point.y - (selectionBounds.bottom + HANDLE_GAP_DP * density),
+                    ) <= HANDLE_TOUCH_DP * density
+                    if (onHandle || onSelection &&
                         point.x in (selectionBounds.left - handleMargin)..(selectionBounds.right + handleMargin) &&
                         point.y in (selectionBounds.top - handleMargin)..(selectionBounds.bottom + handleMargin)
                     ) {
+                        resizing = onHandle
                         moveStart = point
                         val ids = selected.mapTo(HashSet()) { it.id }
                         unmoved = pages[activePage].marks.filterNot { it.id in ids }
@@ -709,10 +782,16 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
                     val outline = if (completedNormally && moveStart == null) Lasso.closed(lassoPoints.toList()) else null
                     val originals = selected
                     val delta = moveBy
-                    val moved = completedNormally && moveStart != null && (delta.x != 0f || delta.y != 0f)
+                    val factor = scaleBy
+                    val anchorX = selectionBounds.left
+                    val anchorY = selectionBounds.top
+                    val transformed = completedNormally && moveStart != null &&
+                        (if (resizing) factor != 1f else delta.x != 0f || delta.y != 0f)
+                    val wasResizing = resizing
                     resetLasso()
-                    if (moved) {
-                        val newMarks = originals.map { it.copy(offsetX = it.offsetX + delta.x, offsetY = it.offsetY + delta.y) }
+                    if (transformed) {
+                        val newMarks = if (wasResizing) originals.map { it.scaled(anchorX, anchorY, factor) }
+                        else originals.map { it.copy(offsetX = it.offsetX + delta.x, offsetY = it.offsetY + delta.y) }
                         val edit = MarkEdit(add = newMarks, remove = originals)
                         select(activePage, newMarks)
                         remember(activePage, edit)
@@ -743,6 +822,12 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
             lassoPoint(point)
             return
         }
+        if (resizing) {
+            scaleBy = resizeFactor(point)
+            paper.invalidate()
+            guide.invalidate()
+            return
+        }
         fun clamp(proposed: Float, near: Float, far: Float, size: Int): Float {
             // Strokes drawn near an edge may already extend beyond the page with their brush width.
             val minimum = minOf(0f, -near)
@@ -756,6 +841,23 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
         )
         paper.invalidate()
         guide.invalidate()
+    }
+
+    /**
+     * The size the dragged corner asks for, kept in proportion. The box keeps its top left corner,
+     * cannot shrink below a few points, and cannot grow past the page.
+     */
+    private fun resizeFactor(point: InkPoint): Float {
+        val box = selectionBounds
+        val w = box.width().coerceAtLeast(1f)
+        val h = box.height().coerceAtLeast(1f)
+        // How far along the box's diagonal the pen has gone.
+        val along = ((point.x - box.left) * w + (point.y - box.top) * h) / (w * w + h * h)
+        val page = viewport.size(selectionPage)
+        val fits = minOf((page.width - box.left) / w, (page.height - box.top) / h)
+        val smallest = maxOf(MIN_SCALE, MIN_SELECTION / maxOf(w, h))
+        val largest = maxOf(1f, minOf(MAX_SCALE, fits))
+        return along.coerceIn(minOf(smallest, 1f), largest)
     }
 
     private fun lassoPoint(raw: InkPoint) {
@@ -777,6 +879,8 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
             moveStart = null
             unmoved = null
             moveBy = InkPoint(0f, 0f)
+            resizing = false
+            scaleBy = 1f
             pages[selectionPage].resetChunks()
             paper.invalidate()
         }
@@ -793,6 +897,11 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
             strokeWidth = 1.8f
             pathEffect = DashPathEffect(floatArrayOf(5f, 3f), 0f)
         }
+        private val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff2f6b52.toInt() }
+        private val handleRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+        }
 
         override fun onDraw(canvas: Canvas) {
             if (!hasSelection && lassoPoints.isEmpty()) return
@@ -801,11 +910,23 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
             canvas.save()
             canvas.concat(pageToScreen)
             if (hasSelection) {
-                val pad = 3f / viewport.scale(page)
-                canvas.drawRect(
-                    selectionBounds.left + moveBy.x - pad, selectionBounds.top + moveBy.y - pad,
-                    selectionBounds.right + moveBy.x + pad, selectionBounds.bottom + moveBy.y + pad, line,
-                )
+                val unit = 1f / viewport.scale(page)
+                val pad = 3f * unit
+                val box = selectionBounds
+                val left = box.left + moveBy.x
+                val top = box.top + moveBy.y
+                val right = left + box.width() * scaleBy
+                val bottom = top + box.height() * scaleBy
+                canvas.drawRect(left - pad, top - pad, right + pad, bottom + pad, line)
+                // The handle to resize, in the bottom right corner, at a fixed size on screen.
+                if (tool == InkTool.MOVE) {
+                    val density = resources.displayMetrics.density * unit
+                    val x = right + HANDLE_GAP_DP * density
+                    val y = bottom + HANDLE_GAP_DP * density
+                    handleRing.strokeWidth = 2f * density
+                    canvas.drawCircle(x, y, HANDLE_RADIUS_DP * density, handle)
+                    canvas.drawCircle(x, y, HANDLE_RADIUS_DP * density, handleRing)
+                }
             }
             lassoPoints.firstOrNull()?.let { first ->
                 path.rewind()
@@ -863,6 +984,11 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
                 if (moving) {
                     canvas.save()
                     canvas.translate(moveBy.x, moveBy.y)
+                    if (resizing) {
+                        canvas.translate(selectionBounds.left, selectionBounds.top)
+                        canvas.scale(scaleBy, scaleBy)
+                        canvas.translate(-selectionBounds.left, -selectionBounds.top)
+                    }
                     selected.forEach { renderer.drawMark(canvas, it, pageToScreen) }
                     canvas.restore()
                 }
@@ -907,6 +1033,19 @@ internal class WritingPad(context: Context) : FrameLayout(context) {
         private const val CHUNK_SIZE = 64
         private const val KEEP_PAGES = 2
         private const val PALM_GUARD_MS = 300L
+
+        /** The resize handle: its gap from the box corner, drawn radius, and touch radius, in dp. */
+        private const val HANDLE_GAP_DP = 6f
+        private const val HANDLE_RADIUS_DP = 9f
+        private const val HANDLE_TOUCH_DP = 28f
+
+        /** Resizing limits: the smallest box side in page points, and the scale range. */
+        private const val MIN_SELECTION = 6f
+        private const val MIN_SCALE = 0.1f
+        private const val MAX_SCALE = 10f
+
+        /** How far a paste lands from its original when it would otherwise cover it, in page points. */
+        private const val PASTE_STEP = 24f
 
         /** The second finger must land this soon after the first. */
         private const val TAP_LANDING_MS = 150L

@@ -65,6 +65,11 @@ class MainActivity : Activity() {
     private lateinit var addPage: TextView
     private lateinit var removePage: TextView
     private lateinit var tint: TextView
+    private lateinit var penSize: TextView
+    private lateinit var selectionBar: LinearLayout
+    private lateinit var copyInk: TextView
+    private lateinit var pasteInk: TextView
+    private lateinit var deleteInk: TextView
     private lateinit var zoomOut: TextView
     private lateinit var zoomIn: TextView
     private lateinit var fit: TextView
@@ -109,6 +114,7 @@ class MainActivity : Activity() {
             }
         }
         pad.onViewportChanged = ::viewportChanged
+        pad.onSelectionChanged = ::updateSelectionBar
         // Tapping with two fingers undoes, like the Urungkan button. A short buzz confirms it.
         pad.onTwoFingerTap = {
             if (idle() && pad.canUndo) {
@@ -260,25 +266,13 @@ class MainActivity : Activity() {
             tint.compoundDrawablePadding = dp(8)
             showPenColor()
             tint.contentDescription = "Warna pena"
-            tint.setOnClickListener {
-                choose("Warna pena", COLOR_NAMES, colorIndex) {
-                    colorIndex = it
-                    showPenColor()
-                    updatePen()
-                }
-            }
+            tint.setOnClickListener { choosePenColor() }
+            // Colour stays in the compact full-screen toolbar too.
             addView(tint)
-            secondaryTools.add(tint)
-            val size = control(WIDTH_NAMES[widthIndex]) {}
-            size.setOnClickListener {
-                choose("Ukuran pena", WIDTH_NAMES, widthIndex) {
-                    widthIndex = it
-                    size.text = WIDTH_NAMES[it]
-                    updatePen()
-                }
-            }
-            addView(size)
-            secondaryTools.add(size)
+            penSize = control(WIDTH_NAMES[widthIndex]) { choosePenSize() }
+            penSize.contentDescription = "Ukuran pena"
+            addView(penSize)
+            secondaryTools.add(penSize)
             undo = control("Urungkan") { if (idle()) pad.undo() }
             addView(undo)
             clear = control("Kosongkan", Ui.Style.DANGER) { confirmClear() }
@@ -325,6 +319,25 @@ class MainActivity : Activity() {
             addView(pad, FrameLayout.LayoutParams(-1, -1))
             addView(compactStatus, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
                 setMargins(dp(8), dp(8), dp(8), dp(8))
+            })
+            // Actions for the lasso selection, floating over the top of the pages.
+            selectionBar = LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(6), 0, dp(6), 0)
+                background = rounded(Ui.SURFACE, 16, Ui.OUTLINE)
+                elevation = dp(4).toFloat()
+                visibility = View.GONE
+                copyInk = control("Salin") { copySelection() }.apply { contentDescription = "Salin tulisan terpilih" }
+                pasteInk = control("Tempel") { pasteInk() }.apply { contentDescription = "Tempel tulisan yang disalin" }
+                deleteInk = control("Hapus", Ui.Style.DANGER) { pad.deleteSelection() }.apply {
+                    contentDescription = "Hapus tulisan terpilih"
+                }
+                addView(copyInk)
+                addView(pasteInk)
+                addView(deleteInk)
+            }
+            addView(selectionBar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                setMargins(dp(8), dp(10), dp(8), dp(8))
             })
             setBackgroundColor(DESK)
         }, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -726,7 +739,9 @@ class MainActivity : Activity() {
         val entries = ArrayList<Pair<String, () -> Unit>>()
         if (document.pageCount < DocumentFiles.MAX_PAGES) entries.add("Tambah halaman kosong" to ::showAddPage)
         if (document.pageCount > 1) entries.add("Hapus halaman ini" to ::confirmDeletePage)
+        if (pad.canPaste) entries.add("Tempel tulisan" to ::pasteInk)
         if (fullScreenVisible) {
+            entries.add("Ukuran pena · ${WIDTH_NAMES[widthIndex]}" to ::choosePenSize)
             entries.add("Zoom" to {
                 AlertDialog.Builder(this).setTitle("Zoom")
                     .setItems(arrayOf("Perkecil", "Perbesar", "Pas Halaman")) { _, index ->
@@ -1008,6 +1023,7 @@ class MainActivity : Activity() {
 
     private fun updateStatus() {
         pad.ready = editorVisible && pageLoaded && idle()
+        updateSelectionBar()
         status.text = when {
             cancelTransfer?.get() == true -> "Membatalkan…"
             cancelTransfer != null -> "$busy · Batal"
@@ -1104,6 +1120,48 @@ class MainActivity : Activity() {
 
     private fun control(value: String, style: Ui.Style = Ui.Style.PLAIN, action: () -> Unit) =
         button(value, style, action)
+
+    private fun choosePenColor() {
+        choose("Warna pena", COLOR_NAMES, colorIndex) {
+            colorIndex = it
+            showPenColor()
+            updatePen()
+        }
+    }
+
+    private fun choosePenSize() {
+        choose("Ukuran pena", WIDTH_NAMES, widthIndex) {
+            widthIndex = it
+            penSize.text = WIDTH_NAMES[it]
+            updatePen()
+        }
+    }
+
+    /** Shows Salin and Hapus while ink is selected, and Tempel while something is copied. */
+    private fun updateSelectionBar() {
+        if (!::selectionBar.isInitialized) return
+        val selecting = pad.hasSelection
+        val pasting = pad.canPaste && pad.tool == InkTool.MOVE
+        copyInk.visibility = if (selecting) View.VISIBLE else View.GONE
+        deleteInk.visibility = if (selecting) View.VISIBLE else View.GONE
+        pasteInk.visibility = if (pad.canPaste) View.VISIBLE else View.GONE
+        selectionBar.visibility = if (editorVisible && pageLoaded && (selecting || pasting)) View.VISIBLE else View.GONE
+        listOf(copyInk, pasteInk, deleteInk).forEach { enabled(it, pad.ready) }
+    }
+
+    private fun copySelection() {
+        if (!pad.ready || pad.hasPendingInk) return
+        val count = pad.copySelection()
+        if (count > 0) message("$count coretan disalin. Ketuk Tempel di halaman mana pun.")
+    }
+
+    /** Pastes into the page in view and switches to the lasso, so the copy can be moved right away. */
+    private fun pasteInk() {
+        if (!pad.ready || pad.hasPendingInk || !pad.canPaste) return
+        pad.tool = InkTool.MOVE
+        if (!pad.paste()) message("Halaman belum siap. Coba lagi sebentar.")
+        updateStatus()
+    }
 
     /** Shows the pen colour as a dot beside its name. */
     private fun showPenColor() {
