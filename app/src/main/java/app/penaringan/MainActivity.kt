@@ -323,8 +323,8 @@ class MainActivity : Activity() {
             // Actions for the lasso selection, floating over the top of the pages.
             selectionBar = LinearLayout(this@MainActivity).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(6), 0, dp(6), 0)
                 background = rounded(Ui.SURFACE, 16, Ui.OUTLINE)
+                setPadding(dp(8), dp(2), dp(8), dp(2))
                 elevation = dp(4).toFloat()
                 visibility = View.GONE
                 copyInk = control("Salin") { copySelection() }.apply { contentDescription = "Salin tulisan terpilih" }
@@ -345,7 +345,7 @@ class MainActivity : Activity() {
         // Pages on the left, zoom on the right. Scrolls sideways when the screen is narrow.
         val pageBar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), 0, dp(8), 0)
+            setPadding(dp(4), 0, dp(4), 0)
             previous = control("‹") { if (pad.ready && pageIndex > 0) pad.goTo(pageIndex - 1) }.apply {
                 contentDescription = "Halaman sebelumnya"
                 textSize = 20f
@@ -356,7 +356,7 @@ class MainActivity : Activity() {
                 contentDescription = "Halaman berikutnya"
                 textSize = 20f
             }
-            pageNumber = label("", 13).apply {
+            pageNumber = label("", 12).apply {
                 setTextColor(MUTED)
                 gravity = Gravity.CENTER
                 minWidth = dp(96)

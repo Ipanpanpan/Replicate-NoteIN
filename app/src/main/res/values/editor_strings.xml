@@ -2,8 +2,8 @@
 <resources>
     <string name="folder_detail">Folder · %1$d catatan</string>
     <string name="page_count">Halaman %1$d/%2$d</string>
-    <string name="page_count_line">Halaman %1$d/%2$d\nTarik pena untuk membuat garis lurus</string>
+    <string name="page_count_line">Halaman %1$d/%2$d\nTarik untuk garis lurus</string>
     <string name="page_count_lasso_delete">Halaman %1$d/%2$d\nLingkari untuk menghapus</string>
-    <string name="page_count_lasso_move">Halaman %1$d/%2$d\nLingkari, lalu seret isi atau titik sudutnya</string>
+    <string name="page_count_lasso_move">Halaman %1$d/%2$d\nLingkari untuk memilih</string>
     <string name="zoom_percentage">%1$d%%</string>
 </resources>
